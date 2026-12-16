@@ -23,9 +23,10 @@ use gpui_kit::{
 
 use crate::ui::extension::icon::render_phosphor_mark;
 use crate::ui::guard::{guard, polled};
+use crate::ui::brain::Answer;
 use crate::ui::settings::controls::{
     confirm_button, disclosure_group, disclosure_row, focus_ring_shadows, register_kbd_control,
-    section, section_with_footer, text_field, CONTROL_RADIUS, ROW_PAD_X,
+    section, section_bare, section_with_footer, text_field, tray, CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::SettingsTokens;
@@ -34,11 +35,22 @@ use crate::ui::settings::SettingsView;
 const TITLE_TEXT: f32 = 13.0;
 const BODY_TEXT: f32 = 12.0;
 const HINT_TEXT: f32 = 11.5;
+const BODY_LINE: f32 = 18.0;
+const HINT_LINE: f32 = 16.0;
 const MARK_SIZE: f32 = 16.0;
+const MARK_GAP: f32 = 10.0;
 const GLYPH_SIZE: f32 = 12.0;
 const MODEL_ROW_HEIGHT: f32 = 44.0;
+const MODEL_LABEL_MAX_WIDTH: f32 = 300.0;
+const TRACKER_SIZE: f32 = 1.0;
+const LANDING_MARGIN: f32 = 24.0;
+const PROVIDER_GAP: f32 = 10.0;
 const MAIN_ROWS_SHOWN: usize = 8;
 const CHECKING_LONG_AFTER: Duration = Duration::from_secs(4);
+const STOP_CHECKING: &str = "Stop checking";
+const MAKE_DEFAULT: &str = "Make default";
+const CHECKED_JUST_NOW: &str = "Checked just now";
+const NOTHING_SPENT_YET: &str = "Nothing spent yet";
 
 /// One request to the core that answers with a [`KeyCheck`].
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +63,9 @@ pub enum Run {
     Unchecked {
         text: String,
         service: Option<Service>,
+    },
+    Several {
+        text: String,
     },
     Custom {
         name: String,
@@ -66,6 +81,7 @@ impl Run {
             Run::Check { text, service, .. } | Run::Unchecked { text, service } => {
                 Some((text.as_str(), *service))
             }
+            Run::Several { text } => Some((text.as_str(), None)),
             Run::Custom { .. } | Run::Local(_) => None,
         }
     }
@@ -75,6 +91,7 @@ impl Run {
             Run::Check { text, service, .. } | Run::Unchecked { text, service } => {
                 service.or_else(|| recognize::recognize(text).service)
             }
+            Run::Several { .. } => None,
             Run::Custom { .. } => Some(Service::Custom),
             Run::Local(service) => Some(*service),
         }
@@ -109,7 +126,10 @@ pub struct KeysState {
     pub checking: Option<Checking>,
     last_checked: Option<String>,
     pub check: Option<KeyCheck>,
+    pub checks: Vec<KeyCheck>,
     last_run: Option<Run>,
+    pub checking_cards: HashSet<String>,
+    checked_now: HashMap<String, KeyCard>,
     pub choosing_service: bool,
     pub note: Option<String>,
     pub open: HashSet<String>,
@@ -161,7 +181,10 @@ impl KeysState {
                 checking: None,
                 last_checked: None,
                 check: None,
+                checks: Vec::new(),
                 last_run: None,
+                checking_cards: HashSet::new(),
+                checked_now: HashMap::new(),
                 choosing_service: false,
                 note: None,
                 open: HashSet::new(),
@@ -184,6 +207,18 @@ impl KeysState {
     /// Whether the disclosure `key` is open.
     pub fn is_open(&self, key: &str) -> bool {
         self.open.contains(key)
+    }
+
+    /// What a key card's status slot says: the checking words while its Check again runs,
+    /// "Checked just now" after a check that changed nothing, and the card's status otherwise.
+    pub fn card_status(&self, card: &KeyCard) -> String {
+        if self.checking_cards.contains(&card.provider_id) {
+            words::checking(card.service)
+        } else if self.checked_now.get(&card.provider_id) == Some(card) {
+            CHECKED_JUST_NOW.to_string()
+        } else {
+            card.status.clone()
+        }
     }
 }
 
@@ -221,6 +256,7 @@ pub fn paste_event(
                 }
                 state.token += 1;
                 state.check = None;
+                state.checks.clear();
                 state.choosing_service = false;
                 state.last_checked = None;
                 cx.notify();
@@ -256,16 +292,31 @@ fn check_pasted(
     if in_flight || state.last_checked.as_deref() == Some(trimmed.as_str()) {
         return;
     }
-    run(
-        view,
+    let several = recognize::screen(&trimmed).is_some_and(|screened| screened.keys.len() > 1);
+    let next = if several {
+        Run::Several { text: trimmed }
+    } else {
         Run::Check {
             text: trimmed,
             service: None,
             replace: false,
-        },
-        window,
-        cx,
-    );
+        }
+    };
+    run(view, next, window, cx);
+}
+
+fn one(answer: Answer<KeyCheck>) -> Answer<Vec<KeyCheck>> {
+    Box::pin(async move { vec![answer.await] })
+}
+
+/// Stops the check that is running and keeps what the field holds.
+pub fn stop_checking(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
+    let state = &mut view.panels.ai;
+    if state.checking.take().is_some() {
+        view.brain.ai_cancel_key_check();
+    }
+    state.token += 1;
+    cx.notify();
 }
 
 /// Sends `run` to the core and shows its answer when it is still the newest.
@@ -279,6 +330,7 @@ pub fn run(view: &mut SettingsView, run: Run, window: &mut Window, cx: &mut Cont
         long: false,
     });
     state.check = None;
+    state.checks.clear();
     state.choosing_service = false;
     state.note = None;
     let answer = match run.clone() {
@@ -286,16 +338,17 @@ pub fn run(view: &mut SettingsView, run: Run, window: &mut Window, cx: &mut Cont
             text,
             service,
             replace,
-        } => brain.ai_add_key(text, service, replace),
-        Run::Unchecked { text, service } => brain.ai_add_key_unchecked(text, service),
-        Run::Custom { name, address, key } => brain.ai_add_custom(name, address, key),
-        Run::Local(service) => brain.ai_add_local(service),
+        } => one(brain.ai_add_key(text, service, replace)),
+        Run::Unchecked { text, service } => one(brain.ai_add_key_unchecked(text, service)),
+        Run::Several { text } => brain.ai_add_keys(text),
+        Run::Custom { name, address, key } => one(brain.ai_add_custom(name, address, key)),
+        Run::Local(service) => one(brain.ai_add_local(service)),
     };
     cx.spawn_in(window, async move |weak, cx| {
         polled("settings ai key check", async move {
-            let check = answer.await;
+            let checks = answer.await;
             let _ = weak.update_in(cx, |view, window, cx| {
-                finish(view, token, run, check, window, cx)
+                finish(view, token, run, checks, window, cx)
             });
         })
         .await
@@ -324,7 +377,7 @@ fn finish(
     view: &mut SettingsView,
     token: u64,
     run: Run,
-    check: KeyCheck,
+    mut checks: Vec<KeyCheck>,
     window: &mut Window,
     cx: &mut Context<SettingsView>,
 ) {
@@ -333,7 +386,8 @@ fn finish(
         return;
     }
     state.checking = None;
-    if check.verdict == Verdict::Superseded {
+    checks.retain(|check| check.verdict != Verdict::Superseded);
+    if checks.is_empty() {
         cx.notify();
         return;
     }
@@ -341,10 +395,18 @@ fn finish(
     if let Some((text, _)) = run.pasted() {
         state.last_checked = Some(text.to_string());
     }
-    state.choosing_service = check.verdict == Verdict::NeedService;
     state.last_run = Some(run.clone());
-    let saved = check.saved;
-    state.check = Some(check);
+    let saved = checks.iter().any(|check| check.saved);
+    if matches!(run, Run::Several { .. }) {
+        state.choosing_service = false;
+        state.check = None;
+        state.checks = checks;
+    } else {
+        let check = checks.swap_remove(0);
+        state.choosing_service = check.verdict == Verdict::NeedService;
+        state.checks.clear();
+        state.check = Some(check);
+    }
     if saved {
         if from_paste {
             clear_paste(view, window, cx);
@@ -367,6 +429,7 @@ fn clear_paste(view: &mut SettingsView, window: &mut Window, cx: &mut Context<Se
     let state = &mut view.panels.ai;
     state.seen.clear();
     state.revealed = false;
+    state.last_checked = None;
     state.paste.update(cx, |field, cx| {
         field.set_value("", window, cx);
         field.set_masked(true, window, cx);
@@ -468,6 +531,7 @@ fn press_key_button(
         }
         KeyButton::KeepOld => {
             view.panels.ai.check = None;
+            view.panels.ai.checks.clear();
             clear_paste(view, window, cx);
             cx.notify();
         }
@@ -491,7 +555,11 @@ fn press_key_button(
             })
             .detach();
         }
-        KeyButton::UseForNewChats { .. } => {}
+        KeyButton::UseForNewChats {
+            provider_id,
+            model,
+            name,
+        } => set_default(view, provider_id.clone(), model.clone(), name.clone(), cx),
     }
 }
 
@@ -549,20 +617,33 @@ fn submit_custom(view: &mut SettingsView, window: &mut Window, cx: &mut Context<
     );
 }
 
-fn after_change(
-    view: &SettingsView,
-    label: &'static str,
-    answer: crate::ui::brain::Answer<Result<(), String>>,
+fn set_default(
+    view: &mut SettingsView,
+    provider_id: String,
+    model: String,
+    name: String,
     cx: &mut Context<SettingsView>,
 ) {
+    view.panels.ai_error = None;
+    let answer = view.brain.ai_set_default(provider_id, model);
     let brain = view.brain.clone();
     cx.spawn(async move |weak, cx| {
-        polled(label, async move {
+        polled("settings ai set default", async move {
             let res = answer.await;
             let cards = brain.ai_keys().await;
             let _ = weak.update(cx, |view, cx| {
-                if let Err(err) = res {
-                    view.panels.ai_error = Some(err.into());
+                match res {
+                    Ok(()) => {
+                        let state = &mut view.panels.ai;
+                        state.checks.clear();
+                        state.choosing_service = false;
+                        state.check = Some(KeyCheck {
+                            verdict: Verdict::Accepted,
+                            words: words::new_chats_now_use(&name),
+                            ..KeyCheck::default()
+                        });
+                    }
+                    Err(err) => view.panels.ai_error = Some(err.into()),
                 }
                 view.panels.ai.cards = cards;
                 cx.notify();
@@ -571,17 +652,6 @@ fn after_change(
         .await
     })
     .detach();
-}
-
-fn set_default(
-    view: &mut SettingsView,
-    provider_id: String,
-    model: String,
-    cx: &mut Context<SettingsView>,
-) {
-    view.panels.ai_error = None;
-    let answer = view.brain.ai_set_default(provider_id, model);
-    after_change(view, "settings ai set default", answer, cx);
 }
 
 fn set_plan(view: &mut SettingsView, provider_id: String, plan: PlanChoice, cx: &mut Context<SettingsView>) {
@@ -618,14 +688,27 @@ fn open_url(view: &SettingsView, url: String, cx: &mut Context<SettingsView>) {
 
 fn check_card_again(view: &mut SettingsView, provider_id: String, cx: &mut Context<SettingsView>) {
     let brain = view.brain.clone();
+    let state = &mut view.panels.ai;
+    state.checking_cards.insert(provider_id.clone());
+    state.checked_now.remove(&provider_id);
+    cx.notify();
     cx.spawn(async move |weak, cx| {
         polled("settings ai check card again", async move {
-            let card = brain.ai_check_again(provider_id).await;
+            let card = brain.ai_check_again(provider_id.clone()).await;
             let _ = weak.update(cx, |view, cx| {
-                let cards = &mut view.panels.ai.cards;
-                match cards.iter_mut().find(|held| held.provider_id == card.provider_id) {
+                let state = &mut view.panels.ai;
+                state.checking_cards.remove(&provider_id);
+                let held = state
+                    .cards
+                    .iter_mut()
+                    .find(|held| held.provider_id == card.provider_id);
+                let unchanged = held.as_deref() == Some(&card);
+                if unchanged {
+                    state.checked_now.insert(card.provider_id.clone(), card.clone());
+                }
+                match held {
                     Some(held) => *held = card,
-                    None => cards.push(card),
+                    None => state.cards.push(card),
                 }
                 cx.notify();
             });
@@ -645,9 +728,11 @@ fn remove_key(view: &mut SettingsView, provider_id: String, cx: &mut Context<Set
                 let state = &mut view.panels.ai;
                 state.cards = cards;
                 state.advanced.remove(&provider_id);
+                state.last_checked = None;
                 match res {
                     Ok(said) => {
                         state.check = None;
+                        state.checks.clear();
                         state.note = (!said.is_empty()).then_some(said);
                     }
                     Err(err) => view.panels.ai_error = Some(err.into()),
@@ -848,7 +933,15 @@ pub fn sync_advanced(
 fn quiet(text: impl Into<SharedString>, ink: Hsla) -> Div {
     div()
         .text_size(px(HINT_TEXT))
-        .line_height(px(16.0))
+        .line_height(px(HINT_LINE))
+        .text_color(ink)
+        .child(text.into())
+}
+
+fn body(text: impl Into<SharedString>, ink: Hsla) -> Div {
+    div()
+        .text_size(px(BODY_TEXT))
+        .line_height(px(BODY_LINE))
         .text_color(ink)
         .child(text.into())
 }
@@ -927,12 +1020,38 @@ fn link(
     label: impl Into<SharedString>,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
+    link_with(view, weak, selector, label, false, on_press)
+}
+
+fn quiet_link(
+    view: &SettingsView,
+    weak: &WeakEntity<SettingsView>,
+    selector: String,
+    label: impl Into<SharedString>,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    link_with(view, weak, selector, label, true, on_press)
+}
+
+fn link_with(
+    view: &SettingsView,
+    weak: &WeakEntity<SettingsView>,
+    selector: String,
+    label: impl Into<SharedString>,
+    quiet: bool,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
     let t = view.tokens;
     let cb = Rc::new(on_press);
     let cb_kbd = cb.clone();
     let focused = register_kbd_control(Some(Rc::new(move |window, cx| cb_kbd(window, cx))), None);
     let id = SharedString::from(selector.clone());
     let over = view.is_hovered(&selector);
+    let (rest, hover) = if quiet {
+        (t.text_secondary, t.text_primary)
+    } else {
+        (t.text_primary, t.text_secondary)
+    };
     div().flex_none().debug_selector(move || selector).child(
         div()
             .id(id.clone())
@@ -940,9 +1059,10 @@ fn link(
             .rounded(px(CONTROL_RADIUS))
             .when(focused, |this| this.shadow(focus_ring_shadows(&t)))
             .cursor_pointer()
-            .text_size(px(BODY_TEXT))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if over { t.text_secondary } else { t.text_primary })
+            .text_size(px(if quiet { HINT_TEXT } else { BODY_TEXT }))
+            .line_height(px(if quiet { HINT_LINE } else { BODY_LINE }))
+            .when(!quiet, |this| this.font_weight(FontWeight::MEDIUM))
+            .text_color(if over { hover } else { rest })
             .on_hover(hover_listener(weak, id))
             .on_click(move |_: &ClickEvent, window, cx| guard("settings ai link", || cb(window, cx)))
             .child(label.into()),
@@ -964,6 +1084,7 @@ pub fn render(
 fn keys_section(view: &mut SettingsView, narrow: bool, cx: &mut Context<SettingsView>) -> Div {
     let t = view.tokens;
     let weak = cx.entity().downgrade();
+    let mut surfaces: Vec<AnyElement> = Vec::new();
     let mut rows: Vec<AnyElement> = Vec::new();
 
     if view.panels.ai.cards_loaded && view.panels.ai.cards.is_empty() {
@@ -974,18 +1095,19 @@ fn keys_section(view: &mut SettingsView, narrow: bool, cx: &mut Context<Settings
         );
     }
 
-    rows.push(paste_row(view, narrow, &weak).into_any_element());
+    rows.push(paste_row(view, &weak).into_any_element());
     if view.panels.ai.custom_open {
         rows.push(custom_form(view, &weak).into_any_element());
     }
+    surfaces.push(tray(rows, None, &t).into_any_element());
 
     let cards = view.panels.ai.cards.clone();
     let default_id = super::ai::active_provider(&view.prefs.ai).map(|held| held.id.clone());
     for (at, card) in cards.iter().enumerate() {
         let is_default = default_id.as_deref() == Some(card.provider_id.as_str());
-        let body = key_card(view, card, is_default, &weak);
-        let tracked = track_card(view, &card.provider_id, body);
-        rows.push(if at == 0 {
+        let surface = tray(key_card(view, card, is_default, narrow, &weak), None, &t);
+        let tracked = track_card(view, &card.provider_id, surface);
+        surfaces.push(if at == 0 {
             view.anchor_block(RowAnchor::AiProvider, tracked)
                 .into_any_element()
         } else {
@@ -994,6 +1116,7 @@ fn keys_section(view: &mut SettingsView, narrow: bool, cx: &mut Context<Settings
     }
     land_on_pending_card(view);
 
+    let mut rows: Vec<AnyElement> = Vec::new();
     let mut without_key = div()
         .w_full()
         .px(px(ROW_PAD_X))
@@ -1044,7 +1167,7 @@ fn keys_section(view: &mut SettingsView, narrow: bool, cx: &mut Context<Settings
                     .px(px(ROW_PAD_X))
                     .py(px(10.0))
                     .text_size(px(BODY_TEXT))
-                    .line_height(px(18.0))
+                    .line_height(px(BODY_LINE))
                     .text_color(t.text_secondary)
                     .child(words::how_costs_work())
                     .into_any_element()],
@@ -1053,8 +1176,19 @@ fn keys_section(view: &mut SettingsView, narrow: bool, cx: &mut Context<Settings
             .into_any_element(),
         );
     }
+    surfaces.push(tray(rows, None, &t).into_any_element());
 
-    section("Your AI keys", None, rows, &t)
+    section_bare(
+        "Your AI keys",
+        None,
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(PROVIDER_GAP))
+            .children(surfaces),
+        &t,
+    )
 }
 
 fn empty_card(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Div {
@@ -1079,7 +1213,7 @@ fn empty_card(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Div {
         .child(
             div()
                 .text_size(px(BODY_TEXT))
-                .line_height(px(18.0))
+                .line_height(px(BODY_LINE))
                 .text_color(t.text_secondary)
                 .child(words::empty_line()),
         )
@@ -1118,7 +1252,7 @@ fn empty_card(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Div {
                             .flex_1()
                             .min_w_0()
                             .text_size(px(BODY_TEXT))
-                            .line_height(px(18.0))
+                            .line_height(px(BODY_LINE))
                             .text_color(t.text_secondary)
                             .child(words::service_note(service)),
                     )
@@ -1136,17 +1270,9 @@ fn empty_card(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Div {
     card
 }
 
-fn paste_row(view: &mut SettingsView, narrow: bool, weak: &WeakEntity<SettingsView>) -> Div {
+fn paste_row(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Div {
     let t = view.tokens;
     let state = &view.panels.ai;
-    let checking = state.checking.as_ref().map(|checking| {
-        match checking.run.service() {
-            Some(service) if checking.long => words::checking_long(service),
-            Some(service) => words::checking(service),
-            None => "Checking…".to_string(),
-        }
-    });
-    let can_open_ask = view.brain.can_open_ask();
     let revealed = state.revealed;
     let toggle_reveal = weak.clone();
 
@@ -1177,36 +1303,6 @@ fn paste_row(view: &mut SettingsView, narrow: bool, weak: &WeakEntity<SettingsVi
             })),
         ));
 
-    let mut line = div()
-        .w_full()
-        .flex()
-        .when(narrow, |this| this.flex_wrap())
-        .items_center()
-        .gap(px(10.0))
-        .child(field)
-        .when_some(checking, |this, said| {
-            this.child(
-                div()
-                    .flex_none()
-                    .max_w(px(260.0))
-                    .debug_selector(|| "ai-checking".to_string())
-                    .text_size(px(HINT_TEXT))
-                    .line_height(px(16.0))
-                    .text_color(t.text_muted)
-                    .child(said),
-            )
-        });
-    if can_open_ask && !view.panels.ai.cards.is_empty() {
-        line = line.child(button(
-            view,
-            "ai-open-chat".to_string(),
-            words::key_button(&KeyButton::OpenChat),
-            on_view(weak, |view, window, cx| {
-                press_key_button(view, &KeyButton::OpenChat, window, cx)
-            }),
-        ));
-    }
-
     let mut block = div()
         .w_full()
         .px(px(ROW_PAD_X))
@@ -1221,11 +1317,11 @@ fn paste_row(view: &mut SettingsView, narrow: bool, weak: &WeakEntity<SettingsVi
                 .text_color(t.text_primary)
                 .child("Add a key"),
         )
-        .child(line);
+        .child(div().w_full().flex().child(field));
 
     view.panels.ai.verdict_first_control = None;
-    if let Some(verdict) = verdict_block(view, weak) {
-        block = block.child(verdict);
+    if let Some(status) = status_line(view, weak) {
+        block = block.child(status);
     }
     if let Some(note) = view.panels.ai.note.clone() {
         block = block.child(quiet(note, t.text_secondary).debug_selector(|| "ai-note".to_string()));
@@ -1236,55 +1332,152 @@ fn paste_row(view: &mut SettingsView, narrow: bool, weak: &WeakEntity<SettingsVi
     view.anchor_block(RowAnchor::AiKey, block)
 }
 
-fn verdict_block(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Option<Div> {
+fn status_line(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Option<Div> {
     let t = view.tokens;
-    let check = view.panels.ai.check.clone()?;
-    let choosing = view.panels.ai.choosing_service;
+    let first = view.kbd_controls.borrow().len();
+    if let Some(checking) = view.panels.ai.checking.as_ref() {
+        let said = match checking.run.service() {
+            Some(service) if checking.long => words::checking_long(service),
+            Some(service) => words::checking(service),
+            None => "Checking…".to_string(),
+        };
+        let line = div()
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(10.0))
+            .child(
+                quiet(said, t.text_muted)
+                    .min_w_0()
+                    .debug_selector(|| "ai-checking".to_string()),
+            )
+            .child(quiet_link(
+                view,
+                weak,
+                "ai-stop-checking".to_string(),
+                STOP_CHECKING,
+                on_view(weak, |view, _, cx| stop_checking(view, cx)),
+            ));
+        view.panels.ai.verdict_first_control = Some(first);
+        return Some(line);
+    }
+
+    let checks = view.panels.ai.checks.clone();
+    if !checks.is_empty() {
+        let mut block = div().w_full().flex().flex_col().gap(px(8.0));
+        let mut any = false;
+        let mut offers_chat = false;
+        for (at, check) in checks.iter().enumerate() {
+            offers_chat |= check.buttons.contains(&KeyButton::OpenChat);
+            let selector = format!("ai-verdict-{at}");
+            let pressable: Vec<(usize, KeyButton)> = check
+                .buttons
+                .iter()
+                .cloned()
+                .enumerate()
+                .filter(|(_, pressed)| matches!(pressed, KeyButton::UseForNewChats { .. }))
+                .collect();
+            let mut line = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(verdict_words(view, check, selector.clone()));
+            if !pressable.is_empty() {
+                any = true;
+                line = line.child(key_buttons(view, weak, &selector, pressable));
+            }
+            block = block.child(line);
+        }
+        if offers_chat && view.brain.can_open_ask() {
+            any = true;
+            block = block.child(div().flex().child(open_chat_button(view, weak)));
+        }
+        if any {
+            view.panels.ai.verdict_first_control = Some(first);
+        }
+        return Some(block);
+    }
+
+    if view.panels.ai.check.is_none() {
+        if !view.brain.can_open_ask() || view.panels.ai.cards.is_empty() {
+            return None;
+        }
+        view.panels.ai.verdict_first_control = Some(first);
+        return Some(div().flex().child(open_chat_button(view, weak)));
+    }
+    verdict_block(view, weak, first)
+}
+
+fn open_chat_button(view: &SettingsView, weak: &WeakEntity<SettingsView>) -> Div {
+    button(
+        view,
+        "ai-open-chat".to_string(),
+        words::key_button(&KeyButton::OpenChat),
+        on_view(weak, |view, window, cx| {
+            press_key_button(view, &KeyButton::OpenChat, window, cx)
+        }),
+    )
+}
+
+fn verdict_words(view: &mut SettingsView, check: &KeyCheck, selector: String) -> Div {
+    let t = view.tokens;
     let mark = if refused(check.verdict) || check.verdict == Verdict::NeedService {
         "warning"
     } else {
         "check"
     };
     let glyph = glyph(view, mark, t.text_secondary);
-    let mut block = div().w_full().flex().flex_col().gap(px(8.0)).child(
-        div()
-            .w_full()
-            .flex()
-            .items_start()
-            .gap(px(8.0))
-            .debug_selector(|| "ai-verdict".to_string())
-            .child(div().pt(px(2.0)).flex_none().child(glyph))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(BODY_TEXT))
-                    .line_height(px(18.0))
-                    .text_color(t.text_primary)
-                    .child(check.words.clone()),
-            ),
-    );
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(px(8.0))
+        .debug_selector(move || selector)
+        .child(div().pt(px(2.0)).flex_none().child(glyph))
+        .child(body(check.words.clone(), t.text_primary).flex_1().min_w_0())
+}
 
+fn key_buttons(
+    view: &SettingsView,
+    weak: &WeakEntity<SettingsView>,
+    selector: &str,
+    pressable: Vec<(usize, KeyButton)>,
+) -> Div {
     let mut buttons = div().flex().flex_wrap().items_center().gap(px(8.0));
-    let mut any = false;
-    let first = view.kbd_controls.borrow().len();
-    for (at, pressed) in check.buttons.iter().enumerate() {
-        if *pressed == KeyButton::OpenChat && !view.brain.can_open_ask() {
-            continue;
-        }
-        if *pressed == KeyButton::ChooseService && choosing {
-            continue;
-        }
-        let pressed = pressed.clone();
+    for (at, pressed) in pressable {
         let label = words::key_button(&pressed);
-        any = true;
         buttons = buttons.child(button(
             view,
-            format!("ai-verdict-button-{at}"),
+            format!("{selector}-button-{at}"),
             label,
             on_view(weak, move |view, window, cx| press_key_button(view, &pressed, window, cx)),
         ));
     }
+    buttons
+}
+
+fn verdict_block(view: &mut SettingsView, weak: &WeakEntity<SettingsView>, first: usize) -> Option<Div> {
+    let check = view.panels.ai.check.clone()?;
+    let choosing = view.panels.ai.choosing_service;
+    let can_open_ask = view.brain.can_open_ask();
+    let mut block = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(verdict_words(view, &check, "ai-verdict".to_string()));
+
+    let pressable: Vec<(usize, KeyButton)> = check
+        .buttons
+        .iter()
+        .cloned()
+        .enumerate()
+        .filter(|(_, pressed)| !(*pressed == KeyButton::OpenChat && !can_open_ask))
+        .filter(|(_, pressed)| !(*pressed == KeyButton::ChooseService && choosing))
+        .collect();
+    let mut any = !pressable.is_empty();
+    let mut buttons = key_buttons(view, weak, "ai-verdict", pressable);
     if choosing {
         for service in Service::KEYED {
             any = true;
@@ -1328,7 +1521,7 @@ fn track_card(view: &SettingsView, provider_id: &str, body: Div) -> Div {
     .absolute()
     .top_0()
     .left_0()
-    .size(px(1.0));
+    .size(px(TRACKER_SIZE));
     div().relative().w_full().child(tracker).child(body)
 }
 
@@ -1349,7 +1542,7 @@ fn land_on_pending_card(view: &mut SettingsView) {
         view.panels.ai.pending_card = None;
         view.pending_scroll = None;
         view.scroll_handle
-            .set_offset(point(px(0.0), px(-(y - 24.0).max(0.0))));
+            .set_offset(point(px(0.0), px(-(y - LANDING_MARGIN).max(0.0))));
     }
 }
 
@@ -1357,8 +1550,9 @@ fn key_card(
     view: &mut SettingsView,
     card: &KeyCard,
     is_default: bool,
+    narrow: bool,
     weak: &WeakEntity<SettingsView>,
-) -> Div {
+) -> Vec<AnyElement> {
     let t = view.tokens;
     let id = card.provider_id.clone();
     let mark = view
@@ -1367,15 +1561,23 @@ fn key_card(
     let opened = view.panels.ai.opened_card.as_deref() == Some(id.as_str());
     let remove_key_name = format!("ai-remove-{id}");
     let armed = view.is_action_armed(&remove_key_name);
+    let checking = view.panels.ai.checking_cards.contains(&id);
+    let status = view.panels.ai.card_status(card);
+    let status_ink = if checking {
+        t.text_muted
+    } else {
+        tone_ink(card.status_tone, &t)
+    };
 
     let again_id = id.clone();
     let remove_id = id.clone();
     let remove_arm = remove_key_name.clone();
-    let header = div()
+    let title_line = div()
         .w_full()
         .flex()
+        .when(narrow, |this| this.flex_wrap())
         .items_center()
-        .gap(px(10.0))
+        .gap(px(MARK_GAP))
         .child(
             img(ImageSource::Image(mark))
                 .size(px(MARK_SIZE))
@@ -1385,32 +1587,11 @@ fn key_card(
             div()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(TITLE_TEXT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text_primary)
-                        .truncate()
-                        .child(card.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(quiet(card.place.clone(), t.text_muted))
-                        .child(quiet("·", t.text_muted))
-                        .child(
-                            quiet(card.status.clone(), tone_ink(card.status_tone, &t))
-                                .debug_selector({
-                                    let id = id.clone();
-                                    move || format!("ai-card-status-{id}")
-                                }),
-                        ),
-                ),
+                .text_size(px(TITLE_TEXT))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_primary)
+                .truncate()
+                .child(card.name.clone()),
         )
         .child(button(
             view,
@@ -1438,15 +1619,32 @@ fn key_card(
                     }),
                 )),
         );
+    let place_line = div()
+        .pl(px(MARK_SIZE + MARK_GAP))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(quiet(card.place.clone(), t.text_muted))
+        .child(quiet("·", t.text_muted))
+        .child(quiet(status, status_ink).debug_selector({
+            let id = id.clone();
+            move || format!("ai-card-status-{id}")
+        }));
+    let header = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(title_line)
+        .child(place_line);
 
-    let mut body = div()
+    let mut main = div()
         .w_full()
         .px(px(ROW_PAD_X))
         .py(px(12.0))
         .flex()
         .flex_col()
         .gap(px(10.0))
-        .when(opened, |this| this.bg(t.row_highlight))
         .debug_selector({
             let id = id.clone();
             move || format!("ai-card-{id}")
@@ -1454,32 +1652,36 @@ fn key_card(
         .child(header);
 
     if let Some(notice) = card.notice.clone() {
-        body = body.child(quiet(notice, t.text_primary));
+        main = main.child(quiet(notice, t.text_primary));
     }
     if !card.verdict_words.is_empty() {
         let warning = glyph(view, "warning", t.text_secondary);
-        body = body.child(
+        main = main.child(
             div()
                 .flex()
                 .items_start()
                 .gap(px(8.0))
                 .child(div().pt(px(2.0)).flex_none().child(warning))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(BODY_TEXT))
-                        .line_height(px(18.0))
-                        .text_color(t.text_primary)
-                        .child(card.verdict_words.clone()),
-                ),
+                .child(body(card.verdict_words.clone(), t.text_primary).flex_1().min_w_0()),
         );
     }
     if let Some(plan) = card.plan.clone() {
-        body = body.child(plan_block(view, &id, card.service, &plan, weak));
+        main = main.child(plan_block(view, &id, card.service, &plan, weak));
     }
-    body = body.child(model_list(view, card, is_default, weak));
-    body.child(advanced_block(view, card, is_default, weak))
+    main = main.child(model_list(view, card, is_default, weak));
+
+    let mut rows = vec![main];
+    rows.extend(group_rows(view, card, is_default, weak));
+    rows.push(advanced_block(view, card, is_default, weak));
+    rows.into_iter()
+        .map(|row| {
+            div()
+                .w_full()
+                .when(opened, |this| this.bg(t.row_highlight))
+                .child(row)
+                .into_any_element()
+        })
+        .collect()
 }
 
 fn plan_block(
@@ -1529,7 +1731,7 @@ fn plan_block(
         .child(
             div()
                 .text_size(px(BODY_TEXT))
-                .line_height(px(18.0))
+                .line_height(px(BODY_LINE))
                 .text_color(t.text_primary)
                 .child(plan.text.clone()),
         )
@@ -1593,7 +1795,28 @@ fn model_list(
             on_view(weak, move |view, _, cx| toggle(view, key.clone(), cx)),
         )));
     }
+    anchored(view, is_default, RowAnchor::AiModel, block)
+}
 
+fn group_rows(
+    view: &mut SettingsView,
+    card: &KeyCard,
+    is_default: bool,
+    weak: &WeakEntity<SettingsView>,
+) -> Vec<Div> {
+    let t = view.tokens;
+    let id = card.provider_id.clone();
+    let mut row_at = card
+        .offers
+        .iter()
+        .filter(|offer| offer.group == Group::Main)
+        .count()
+        .min(if view.panels.ai.is_open(&disclosure_key(&id, "all")) {
+            usize::MAX
+        } else {
+            MAIN_ROWS_SHOWN
+        });
+    let mut found = Vec::new();
     for (group, part, title) in [
         (Group::MoreVersions, "more", "More versions"),
         (Group::Gone, "gone", "Retired"),
@@ -1610,7 +1833,7 @@ fn model_list(
         let key = disclosure_key(&id, part);
         let open = view.panels.ai.is_open(&key);
         let toggle_key = key.clone();
-        block = block.child(
+        let mut row = div().w_full().flex().flex_col().child(
             div()
                 .w_full()
                 .debug_selector({
@@ -1639,10 +1862,11 @@ fn model_list(
                 rows = rows.child(model_row(view, &id, offer, is_default, row_at, weak));
                 row_at += 1;
             }
-            block = block.child(rows);
+            row = row.child(div().w_full().px(px(ROW_PAD_X)).pb(px(12.0)).child(rows));
         }
+        found.push(row);
     }
-    anchored(view, is_default, RowAnchor::AiModel, block)
+    found
 }
 
 fn anchored(view: &SettingsView, anchor_here: bool, anchor: RowAnchor, block: Div) -> Div {
@@ -1667,7 +1891,10 @@ fn model_row(
     let set = {
         let id = provider_id.to_string();
         let model = offer.id.clone();
-        on_view(weak, move |view, _, cx| set_default(view, id.clone(), model.clone(), cx))
+        let name = offer.name.clone();
+        on_view(weak, move |view, _, cx| {
+            set_default(view, id.clone(), model.clone(), name.clone(), cx)
+        })
     };
     let set = Rc::new(set);
     let focused = if pickable {
@@ -1685,12 +1912,16 @@ fn model_row(
     let selector = format!("ai-model-{provider_id}-{at}");
     let row_id = SharedString::from(selector.clone());
     let over = pickable && view.is_hovered(&selector);
+    let offers_default = pickable && (over || focused);
+    let make_default_selector = format!("ai-make-default-{provider_id}-{at}");
+    let detail_selector = format!("ai-model-detail-{provider_id}-{at}");
 
     let first = div()
         .w_full()
         .flex()
         .items_center()
         .gap(px(8.0))
+        .line_height(px(BODY_LINE))
         .child(
             div()
                 .flex_1()
@@ -1719,12 +1950,22 @@ fn model_row(
                             .text_color(t.text_secondary)
                             .child(words::default_mark()),
                     )
+                })
+                .when(offers_default, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || make_default_selector)
+                            .text_size(px(HINT_TEXT))
+                            .text_color(t.text_secondary)
+                            .child(MAKE_DEFAULT),
+                    )
                 }),
         )
         .child(
             div()
                 .flex_none()
-                .max_w(px(300.0))
+                .max_w(px(MODEL_LABEL_MAX_WIDTH))
                 .flex()
                 .items_center()
                 .gap(px(6.0))
@@ -1765,14 +2006,18 @@ fn model_row(
                         })
                 })
                 .child(first)
-                .child(
-                    div()
-                        .w_full()
-                        .truncate()
-                        .text_size(px(HINT_TEXT))
-                        .text_color(t.text_muted)
-                        .child(offer.detail.clone()),
-                ),
+                .when(!offer.detail.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .debug_selector(move || detail_selector)
+                            .truncate()
+                            .text_size(px(HINT_TEXT))
+                            .line_height(px(HINT_LINE))
+                            .text_color(t.text_muted)
+                            .child(offer.detail.clone()),
+                    )
+                }),
         )
 }
 
@@ -1939,7 +2184,7 @@ fn custom_form(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Div 
             div()
                 .px(px(ROW_PAD_X))
                 .text_size(px(BODY_TEXT))
-                .line_height(px(18.0))
+                .line_height(px(BODY_LINE))
                 .text_color(t.text_secondary)
                 .child(words::service_note(Service::Custom)),
         )
@@ -1996,7 +2241,7 @@ fn spending_section(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> 
                     .flex()
                     .justify_end()
                     .text_size(px(BODY_TEXT))
-                    .line_height(px(18.0))
+                    .line_height(px(BODY_LINE))
                     .text_color(t.text_secondary)
                     .child(if said.is_empty() {
                         "Nothing yet".to_string()
@@ -2005,13 +2250,30 @@ fn spending_section(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> 
                     }),
             )
     };
-    let totals = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .debug_selector(|| "ai-spending".to_string())
-        .child(total(words::ai_chat_this_month(), spending.this_month.long.clone()))
-        .child(total(words::ai_chat_all_time(), spending.all_time.long.clone()));
+    let nothing_spent = view.panels.ai.cards_loaded
+        && view.panels.ai.cards.is_empty()
+        && spending.this_month.long.is_empty()
+        && spending.all_time.long.is_empty()
+        && spending.by_service.is_empty();
+    let totals = if nothing_spent {
+        div()
+            .w_full()
+            .px(px(ROW_PAD_X))
+            .py(px(10.0))
+            .debug_selector(|| "ai-spending".to_string())
+            .child(
+                body(NOTHING_SPENT_YET, t.text_secondary)
+                    .debug_selector(|| "ai-nothing-spent".to_string()),
+            )
+    } else {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .debug_selector(|| "ai-spending".to_string())
+            .child(total(words::ai_chat_this_month(), spending.this_month.long.clone()))
+            .child(total(words::ai_chat_all_time(), spending.all_time.long.clone()))
+    };
     let mut rows = vec![view
         .anchor_block(RowAnchor::AiSpending, totals)
         .into_any_element()];
@@ -2026,61 +2288,65 @@ fn spending_section(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> 
                 .px(px(ROW_PAD_X))
                 .py(px(9.0))
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(14.0))
+                .flex_col()
+                .gap(px(2.0))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .w_full()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.0))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(14.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_size(px(BODY_TEXT))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(t.text_primary)
                                 .child(spent.name.clone()),
                         )
-                        .child(quiet(
-                            if spent.this_month.long.is_empty() {
-                                "Nothing this month".to_string()
-                            } else {
-                                spent.this_month.long.clone()
-                            },
-                            t.text_secondary,
-                        )),
+                        .child(
+                            div()
+                                .flex_none()
+                                .debug_selector({
+                                    let key = key.clone();
+                                    move || key
+                                })
+                                .child(confirm_button(
+                                    SharedString::from(key.clone()),
+                                    "Reset",
+                                    "Reset?",
+                                    armed,
+                                    &t,
+                                    on_view(&weak, move |view, _, cx| {
+                                        if view.confirm_or_arm(&arm, cx) {
+                                            reset_spending(view, provider.clone(), cx);
+                                        }
+                                    }),
+                                )),
+                        ),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .debug_selector({
-                            let key = key.clone();
-                            move || key
-                        })
-                        .child(confirm_button(
-                            SharedString::from(key.clone()),
-                            "Reset",
-                            "Reset?",
-                            armed,
-                            &t,
-                            on_view(&weak, move |view, _, cx| {
-                                if view.confirm_or_arm(&arm, cx) {
-                                    reset_spending(view, provider.clone(), cx);
-                                }
-                            }),
-                        )),
-                )
+                .child(quiet(
+                    if spent.this_month.long.is_empty() {
+                        "Nothing this month".to_string()
+                    } else {
+                        spent.this_month.long.clone()
+                    },
+                    t.text_secondary,
+                ))
                 .into_any_element(),
         );
+    }
+    if spending.checked.is_empty() {
+        return section("Spending", None, rows, &t);
     }
     let footer = div()
         .w_full()
         .px(px(ROW_PAD_X))
         .py(px(8.0))
         .text_size(px(HINT_TEXT))
-        .line_height(px(16.0))
+        .line_height(px(HINT_LINE))
         .text_color(t.text_muted)
         .child(spending.checked.clone())
         .into_any_element();

@@ -406,6 +406,10 @@ fn clicking_a_model_sets_the_default(cx: &mut TestAppContext) {
         "google".into(),
         "gemini-3.6-flash".into()
     )));
+    assert_eq!(
+        ai.check().map(|check| check.words),
+        Some(words::new_chats_now_use("gemini-3.6-flash"))
+    );
 }
 
 #[gpui::test]
@@ -711,18 +715,171 @@ fn hovering_a_row_moves_no_other_row(cx: &mut TestAppContext) {
         .cx
         .debug_bounds("ai-model-google-3")
         .expect("row 3 is drawn");
-    let first = ai
+    assert!(ai.cx.debug_bounds("ai-make-default-google-1").is_none());
+    let pickable = ai
         .cx
-        .debug_bounds("ai-model-google-0")
-        .expect("row 1 is drawn");
+        .debug_bounds("ai-model-google-1")
+        .expect("a pickable row is drawn");
     ai.cx
-        .simulate_mouse_move(first.center(), None, Modifiers::none());
+        .simulate_mouse_move(pickable.center(), None, Modifiers::none());
     ai.draw();
+    assert!(
+        ai.cx.debug_bounds("ai-make-default-google-1").is_some(),
+        "the hover took: the row offers Make default"
+    );
     let after = ai
         .cx
         .debug_bounds("ai-model-google-3")
         .expect("row 3 is drawn");
     assert_eq!(before, after);
+}
+
+#[gpui::test]
+fn stop_checking_cancels_and_keeps_the_text(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let _release = ai.gate();
+    let key = google_key();
+    ai.insert(&key);
+    ai.click("ai-stop-checking");
+    assert!(ai.calls().contains(&SettingsCall::AiCancelKeyCheck));
+    let checking = ai
+        .view
+        .read_with(&*ai.cx, |view, _| view.ai_keys().checking.is_some());
+    assert!(!checking);
+    assert_eq!(ai.field_text(), key, "the text stays in the field");
+    assert!(ai.cx.debug_bounds("ai-checking").is_none());
+}
+
+#[gpui::test]
+fn the_paste_field_keeps_its_width_while_checking(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let idle = ai
+        .cx
+        .debug_bounds("ai-paste-field")
+        .expect("the field is drawn");
+    let _release = ai.gate();
+    ai.insert(&google_key());
+    assert!(ai.cx.debug_bounds("ai-checking").is_some());
+    let checking = ai
+        .cx
+        .debug_bounds("ai-paste-field")
+        .expect("the field is drawn");
+    assert_eq!(idle.size.width, checking.size.width);
+}
+
+#[gpui::test]
+fn a_paste_of_several_keys_adds_each_and_says_each(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(checked(Verdict::Accepted, true, vec![KeyButton::OpenChat]));
+    ai.queue(KeyCheck {
+        service: Some(Service::OpenAi),
+        ..checked(Verdict::NotAccepted, false, Vec::new())
+    });
+    let text = format!(
+        "GEMINI_API_KEY={} OPENAI_API_KEY={}",
+        google_key(),
+        key_of("sk-", 'y', 51)
+    );
+    ai.insert(&text);
+    assert!(ai.calls().contains(&SettingsCall::AiAddKeys(text)));
+    assert!(ai.checks_sent().is_empty(), "no single-key check runs");
+    let said = ai
+        .view
+        .read_with(&*ai.cx, |view, _| view.ai_keys().checks.len());
+    assert_eq!(said, 2);
+    assert!(ai.cx.debug_bounds("ai-verdict-0").is_some());
+    assert!(ai.cx.debug_bounds("ai-verdict-1").is_some());
+    assert_eq!(ai.field_text(), "", "a saved key clears the field");
+}
+
+#[gpui::test]
+fn use_for_new_chats_sets_the_default_and_says_so(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(checked(
+        Verdict::Accepted,
+        true,
+        vec![KeyButton::UseForNewChats {
+            provider_id: "openai".into(),
+            model: "gpt-6-luna".into(),
+            name: "GPT-6 Luna".into(),
+        }],
+    ));
+    ai.insert(&google_key());
+    ai.click("ai-verdict-button-0");
+    assert!(ai.calls().contains(&SettingsCall::AiSetDefault(
+        "openai".into(),
+        "gpt-6-luna".into()
+    )));
+    assert_eq!(
+        ai.check().map(|check| check.words),
+        Some(words::new_chats_now_use("GPT-6 Luna"))
+    );
+}
+
+#[gpui::test]
+fn check_again_that_changes_nothing_says_checked_just_now(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.click("ai-check-again-google");
+    assert!(ai
+        .calls()
+        .contains(&SettingsCall::AiCheckAgain("google".into())));
+    let said = ai.view.read_with(&*ai.cx, |view, _| {
+        let keys = view.ai_keys();
+        keys.card_status(&keys.cards[0])
+    });
+    assert_eq!(said, "Checked just now");
+}
+
+#[gpui::test]
+fn a_row_without_detail_draws_no_second_line(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |s| {
+        let mut card = google_card();
+        card.offers[1].detail = String::new();
+        s.ai_cards = vec![card];
+    });
+    assert!(ai.cx.debug_bounds("ai-model-detail-google-0").is_some());
+    assert!(ai.cx.debug_bounds("ai-model-detail-google-1").is_none());
+}
+
+#[gpui::test]
+fn the_same_key_pasted_after_saving_is_checked_again(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(checked(Verdict::Accepted, true, vec![KeyButton::OpenChat]));
+    ai.queue(checked(Verdict::AlreadyAdded, false, Vec::new()));
+    let key = google_key();
+    ai.insert(&key);
+    assert_eq!(ai.field_text(), "");
+    ai.insert(&key);
+    assert_eq!(ai.checks_sent().len(), 2);
+}
+
+#[gpui::test]
+fn removing_a_key_lets_the_same_text_be_checked_again(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    ai.queue(checked(Verdict::NotAccepted, false, vec![KeyButton::CheckAgain]));
+    ai.queue(checked(Verdict::Accepted, true, vec![KeyButton::OpenChat]));
+    let key = google_key();
+    ai.insert(&key);
+    ai.click("ai-remove-google");
+    ai.click("ai-remove-google");
+    assert!(ai.calls().contains(&SettingsCall::AiRemoveKey("google".into())));
+    ai.event(InputEvent::PressEnter {
+        secondary: false,
+        shift: false,
+    });
+    assert_eq!(ai.checks_sent().len(), 2);
+}
+
+#[gpui::test]
+fn with_no_keys_spending_says_nothing_spent_yet(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |s| {
+        s.prefs.ai.providers.clear();
+        s.prefs.ai.provider = String::new();
+        s.ai_cards = Vec::new();
+        s.ai_spending = Spending::default();
+    });
+    ai.draw();
+    assert!(ai.cx.debug_bounds("ai-nothing-spent").is_some());
 }
 
 #[gpui::test]

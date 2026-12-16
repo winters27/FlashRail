@@ -161,6 +161,7 @@ pub trait SettingsBrain: Send + Sync + 'static {
         service: Option<Service>,
         replace: bool,
     ) -> Answer<KeyCheck>;
+    fn ai_add_keys(&self, text: String) -> Answer<Vec<KeyCheck>>;
     fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck>;
     fn ai_add_custom(&self, name: String, address: String, key: Option<String>)
         -> Answer<KeyCheck>;
@@ -639,6 +640,17 @@ impl SettingsBrain for CoreSettingsBrain {
             core, text, service, replace,
         ));
         Box::pin(async move { work.await.ok().flatten().unwrap_or_else(stopped_check) })
+    }
+
+    fn ai_add_keys(&self, text: String) -> Answer<Vec<KeyCheck>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_add_keys(core, text));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| vec![stopped_check()])
+        })
     }
 
     fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
@@ -1389,6 +1401,7 @@ pub enum SettingsCall {
     StopLocalDictationInstall,
     OpenLauncher(Option<String>),
     AiAddKey(String, Option<Service>, bool),
+    AiAddKeys(String),
     AiAddKeyUnchecked(String, Option<Service>),
     AiAddCustom(String, String, Option<String>),
     AiAddLocal(Service),
@@ -2013,6 +2026,19 @@ impl SettingsBrain for FakeSettingsBrain {
         self.next_check()
     }
 
+    fn ai_add_keys(&self, text: String) -> Answer<Vec<KeyCheck>> {
+        let found = flashrail_core::ai::catalog::recognize::screen(&text)
+            .map(|screened| screened.keys.len())
+            .unwrap_or_default();
+        let checks = self.with_state(|s| {
+            s.calls.push(SettingsCall::AiAddKeys(text));
+            (0..found)
+                .map(|_| s.ai_checks.pop_front().unwrap_or_default())
+                .collect()
+        });
+        Box::pin(std::future::ready(checks))
+    }
+
     fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
         self.with_state(|s| s.calls.push(SettingsCall::AiAddKeyUnchecked(text, service)));
         self.next_check()
@@ -2118,6 +2144,10 @@ impl SettingsBrain for FakeSettingsBrain {
 
     fn open_ask(&self) -> Answer<Result<(), String>> {
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn can_open_ask(&self) -> bool {
+        true
     }
 
     fn list_audio_input_devices(&self) -> Answer<Result<Vec<AudioInputDevice>, String>> {

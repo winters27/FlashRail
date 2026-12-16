@@ -255,45 +255,21 @@ pub fn disclosure_row(
     let cb_kbd = cb.clone();
     let kbd_focused =
         register_kbd_control(Some(Rc::new(move |window, cx| cb_kbd(window, cx))), None);
-    let mut text_col = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(
-            div()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens.text_primary)
-                .child(label.into()),
-        );
-    if let Some(hint_text) = hint {
-        text_col = text_col.child(
-            div()
-                .text_size(px(11.5))
-                .line_height(px(16.0))
-                .text_color(tokens.text_secondary)
-                .child(hint_text),
-        );
-    }
-
-    div()
-        .id(id)
+    let first_line = div()
         .w_full()
-        .min_h(px(40.0))
-        .px(px(ROW_PAD_X))
-        .py(px(9.0))
-        .cursor_pointer()
-        .when(kbd_focused, |this| this.shadow(focus_ring_shadows(tokens)))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(10.0))
-        .on_click(move |_: &ClickEvent, window, cx| {
-            guard("settings disclosure toggle", || cb(window, cx))
-        })
-        .child(text_col)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.text_primary)
+                .child(label.into()),
+        )
         .child(
             div()
                 .flex_none()
@@ -308,7 +284,33 @@ pub fn disclosure_row(
                         .child(if open { "Hide" } else { "Show" }),
                 )
                 .child(disclosure_chevron(open, tokens.text_secondary)),
-        )
+        );
+
+    div()
+        .id(id)
+        .w_full()
+        .min_h(px(40.0))
+        .px(px(ROW_PAD_X))
+        .py(px(9.0))
+        .cursor_pointer()
+        .when(kbd_focused, |this| this.shadow(focus_ring_shadows(tokens)))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(2.0))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            guard("settings disclosure toggle", || cb(window, cx))
+        })
+        .child(first_line)
+        .when_some(hint, |this, hint_text| {
+            this.child(
+                div()
+                    .text_size(px(11.5))
+                    .line_height(px(16.0))
+                    .text_color(tokens.text_secondary)
+                    .child(hint_text),
+            )
+        })
 }
 
 /// Nested container for rows expanded beneath a [`disclosure_row`]: subtle

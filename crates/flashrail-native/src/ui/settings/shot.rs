@@ -1288,6 +1288,19 @@ fn preview_key(prefix: &str, fill: char, length: usize) -> String {
     key
 }
 
+const GOOGLE_TAIL: &str = "x7Qa";
+const OPENAI_TAIL: &str = "m2Fd";
+
+fn preview_key_ending(prefix: &str, fill: char, length: usize, tail: &str) -> String {
+    let mut key = preview_key(prefix, fill, length.saturating_sub(tail.len()));
+    key.push_str(tail);
+    key
+}
+
+fn google_preview_key() -> String {
+    preview_key_ending("AIza", 'x', 39, GOOGLE_TAIL)
+}
+
 fn preview_provider(id: &str, key: String, model: &str) -> Provider {
     let mut provider = flashrail_core::ai::provider::KNOWN
         .iter()
@@ -1385,7 +1398,7 @@ const OPENAI_LISTED: &[(&str, &str)] = &[
 const CLAUDE_CODE_LISTED: &[(&str, &str)] = &[("sonnet", "Sonnet"), ("opus", "Opus")];
 
 fn google_preview(plan: Plan) -> (Provider, KeyCard) {
-    let google = preview_provider("google", preview_key("AIza", 'x', 39), "gemini-3.8-flash");
+    let google = preview_provider("google", google_preview_key(), "gemini-3.8-flash");
     let card = preview_card(&google, Service::Google, GOOGLE_LISTED, Some(plan));
     (google, card)
 }
@@ -1450,7 +1463,11 @@ fn seed_ai_shot(brain: &FakeSettingsBrain, view: &mut SettingsView, shot: &str) 
         });
         (vec![google], vec![card])
     } else if shot.contains("_three_keys_") || shot.contains("_spending_") {
-        let openai = preview_provider("openai", preview_key("sk-", 'y', 48), "gpt-6-luna");
+        let openai = preview_provider(
+            "openai",
+            preview_key_ending("sk-", 'y', 48, OPENAI_TAIL),
+            "gpt-6-luna",
+        );
         let claude = preview_provider("claudeCode", String::new(), "sonnet");
         let openai_card = preview_card(&openai, Service::OpenAi, OPENAI_LISTED, None);
         let claude_card = preview_card(&claude, Service::ClaudeCode, CLAUDE_CODE_LISTED, None);
@@ -1461,17 +1478,23 @@ fn seed_ai_shot(brain: &FakeSettingsBrain, view: &mut SettingsView, shot: &str) 
     } else {
         (vec![unknown.0], vec![unknown.1])
     };
+    let spending = if cards.is_empty() {
+        Spending::default()
+    } else {
+        spending_preview()
+    };
     let ai = brain.with_state(|s| {
         s.prefs.ai.provider = providers.first().map(|p| p.id.clone()).unwrap_or_default();
         s.prefs.ai.providers = providers;
         s.ai_cards = cards;
-        s.ai_spending = spending_preview();
+        s.ai_spending = spending;
         s.prefs.ai.clone()
     });
     view.prefs.ai = ai;
     let state = &mut view.panels.ai;
     state.checking = None;
     state.check = None;
+    state.checks.clear();
     state.choosing_service = false;
     state.custom_open = false;
     state.note = None;
@@ -1485,7 +1508,7 @@ fn ai_shot_state(
     window: &mut gpui_kit::Window,
     cx: &mut gpui_kit::Context<SettingsView>,
 ) {
-    let google_key = preview_key("AIza", 'x', 39);
+    let google_key = google_preview_key();
     let pasted = if shot.contains("_checking_") || shot.contains("_refused_") {
         google_key.clone()
     } else if shot.contains("_need_service_") || shot.contains("_replace_") {
@@ -1521,7 +1544,7 @@ fn ai_shot_state(
         state.check = Some(KeyCheck {
             service: Some(Service::Google),
             verdict: Verdict::AskReplace,
-            words: words::ask_replace(Service::Google, "xxxx"),
+            words: words::ask_replace(Service::Google, GOOGLE_TAIL),
             buttons: vec![KeyButton::Replace, KeyButton::KeepOld],
             ..KeyCheck::default()
         });
