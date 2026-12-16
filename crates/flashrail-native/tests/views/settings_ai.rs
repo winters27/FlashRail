@@ -57,7 +57,7 @@ fn offer(id: &str, group: Group, default: bool) -> ModelOffer {
     ModelOffer {
         id: id.to_string(),
         name: id.to_string(),
-        label: words::free_or_paid(None),
+        label: words::free_or_paid(),
         detail: words::if_billed(0.005),
         tone: Tone::Neutral,
         access: Access::FreeOrPaid,

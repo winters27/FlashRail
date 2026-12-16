@@ -113,7 +113,8 @@ fn ai_ready() {
             model: String::new(),
             kind: String::new(),
             price: None,
-            why_not: "Nothing is set up to answer yet.".to_string(),
+            why_not: "No AI key yet. Add one in Settings: Google AI Studio gives one with a free plan in most countries."
+                .to_string(),
             ..Default::default()
         }
     );

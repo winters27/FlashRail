@@ -1,6 +1,6 @@
 //! Every sentence the AI setup shows: keys, verdicts, costs, plans, spending and health.
 
-use super::{Access, FreeScope, Health, KeyButton, Plan, PlanButton, PlanLine, PlanSource, Service, SpentWords};
+use super::{Access, FreeScope, Health, KeyButton, Plan, PlanButton, PlanChoice, PlanLine, PlanSource, Service, SpentWords};
 use crate::ai::chat::Spent;
 use crate::ai::pricing::Rate;
 use crate::dates::Civil;
@@ -91,8 +91,32 @@ pub fn money(cost: f64) -> String {
     }
 }
 
-/// What a conversation or a month cost, short and long (R13, R26).
+/// What a conversation or a month cost, short and long (R13, R26), with the Google plan unknown.
 pub fn spent(spent: &Spent) -> SpentWords {
+    spent_on(spent, PlanChoice::Unknown)
+}
+
+/// What a conversation or a month cost on the key's current plan: on the free plan what would be
+/// billed reads as free, on a billed account it is added to the cost.
+pub fn spent_on(spent: &Spent, plan: PlanChoice) -> SpentWords {
+    let mut settled = *spent;
+    match plan {
+        PlanChoice::Free => {
+            if settled.maybe.take().is_some() {
+                settled.free_plan = settled.answers.saturating_sub(settled.free + settled.included);
+            }
+        }
+        PlanChoice::Billed => {
+            if let Some(maybe) = settled.maybe.take() {
+                settled.cost = Some(settled.cost.unwrap_or(0.0) + maybe);
+            }
+        }
+        PlanChoice::Unknown => {}
+    }
+    spent_words(&settled)
+}
+
+fn spent_words(spent: &Spent) -> SpentWords {
     let cost = spent.cost.filter(|cost| *cost > 0.0);
     let words = |short: String, long: String| SpentWords { short, long };
 
@@ -164,7 +188,12 @@ fn these(count: u32) -> String {
 
 /// The rail foot: "This month: about 42¢"; empty when nothing was answered.
 pub fn this_month(spent: &Spent) -> String {
-    let short = self::spent(spent).short;
+    this_month_on(spent, PlanChoice::Unknown)
+}
+
+/// The rail foot on the key's current plan, as `spent_on` words it.
+pub fn this_month_on(spent: &Spent, plan: PlanChoice) -> String {
+    let short = spent_on(spent, plan).short;
     if short.is_empty() {
         return String::new();
     }
@@ -210,6 +239,11 @@ pub fn checking_long(service: Service) -> String {
     }
 }
 
+/// What Quick AI says when no key is set up: one line, pointing at Settings.
+pub fn no_key_in_settings() -> String {
+    "No AI key yet. Add one in Settings: Google AI Studio gives one with a free plan in most countries.".to_string()
+}
+
 /// The label of a button a key check offers, the same in Settings and AI Chat.
 pub fn key_button(button: &KeyButton) -> String {
     match button {
@@ -219,6 +253,7 @@ pub fn key_button(button: &KeyButton) -> String {
         KeyButton::KeepOld => "Keep the old one",
         KeyButton::ChooseService => "Choose the service",
         KeyButton::OpenChat => "Open Chat",
+        KeyButton::UseForNewChats { name, .. } => return use_for_new_chats(name, None),
     }
     .to_string()
 }
@@ -320,6 +355,11 @@ pub fn pasted_keys() -> String {
     "That message holds what look like API keys, so FlashRail didn't send it.".to_string()
 }
 
+/// A message that holds nothing but a key: "That's a Google Gemini API key. Add it to start chatting?"
+pub fn pasted_key_offer(service: Service) -> String {
+    format!("That's {} {} API key. Add it to start chatting?", article(service), service.name())
+}
+
 /// "Which service gave you this key?"
 pub fn need_service() -> String {
     "Which service gave you this key?".to_string()
@@ -350,6 +390,25 @@ pub fn accepted(service: Service, model: &str) -> String {
         ),
         _ => format!("{} accepted this key. New chats use {model}.", subject(service)),
     }
+}
+
+/// The accepted verdict when the new key's model replaced a default that was failing (A2).
+pub fn accepted_now_default(service: Service, unlisted: bool, model: &str) -> String {
+    let now = new_chats_now_use(model);
+    match service {
+        _ if unlisted => format!("{} {now}", accepted_unlisted()),
+        Service::Local | Service::ClaudeCode => now,
+        Service::OpenAi | Service::Anthropic | Service::Xai => format!("{} {now}", accepted(service, model)),
+        _ => format!("{} accepted this key. {now}", subject(service)),
+    }
+}
+
+/// A second key for a service that already has one, in a paste of several keys.
+pub fn add_on_its_own(service: Service, old_tail: &str) -> String {
+    format!(
+        "{} accepted this key. To use it instead of your key ending {old_tail}, add it on its own.",
+        subject(service)
+    )
 }
 
 /// An OpenAI key that cannot list models (R18).
@@ -441,6 +500,17 @@ pub fn place_local(on_this_pc: bool) -> String {
 /// Claude Code's key card place.
 pub fn place_claude_code() -> String {
     "Uses Claude Code on this PC".to_string()
+}
+
+/// Where an answer comes from, after the model's name: nothing for a key.
+pub fn answer_place(service: Service, on_this_pc: bool) -> String {
+    match service {
+        Service::Local if on_this_pc => "on this PC",
+        Service::Local => "on a computer on your network",
+        Service::ClaudeCode => "through Claude Code",
+        _ => "",
+    }
+    .to_string()
 }
 
 /// A key card's status word for a key's verdict.
@@ -588,12 +658,14 @@ pub fn free_on_plan() -> String {
     "Free on Google's free plan".to_string()
 }
 
-/// Label for a free-plan model while the plan is unknown (R9).
-pub fn free_or_paid(cost: Option<f64>) -> String {
-    match cost {
-        Some(cost) => format!("Free on the free plan · {} if billed", per_question(cost)),
-        None => "Free on the free plan".to_string(),
-    }
+/// Label for a free-plan model while the plan is unknown; the detail says what it costs if billed.
+pub fn free_or_paid() -> String {
+    "Free on the free plan".to_string()
+}
+
+/// Label for a model whose listing says it cannot chat.
+pub fn not_a_chat_model() -> String {
+    "Not a chat model".to_string()
 }
 
 /// Detail for a free-plan model while the plan is unknown.
@@ -691,10 +763,21 @@ pub fn access_note(access: &Access, cost: Option<f64>) -> Option<String> {
     }
 }
 
-/// "Continue with Gemini 3.8 Flash (free on the free plan, about 0.5¢ if billed)".
+/// What a "Continue with" model costs, after the dot: "free plan", "about 0.1¢ a question".
+pub fn continue_note(access: &Access, cost: Option<f64>) -> Option<String> {
+    match access {
+        Access::Free { scope: FreeScope::Model, .. } | Access::FreeOrPaid => Some("free plan".to_string()),
+        Access::Free { scope: FreeScope::Account, .. } | Access::Local => Some("free".to_string()),
+        Access::Included => Some("in your Claude plan".to_string()),
+        Access::Paid => cost.map(|cost| format!("{} a question", per_question(cost))),
+        _ => None,
+    }
+}
+
+/// "Continue with Gemini 3.8 Flash · free plan", "Continue with GPT-6 Luna · about 0.1¢ a question".
 pub fn continue_with(model: &str, note: Option<&str>) -> String {
     match note {
-        Some(note) => format!("Continue with {model} ({note})"),
+        Some(note) => format!("Continue with {model} · {note}"),
         None => format!("Continue with {model}"),
     }
 }
@@ -777,9 +860,7 @@ pub fn health_sentence(health: Health, service: Service, model: &str, back_at: &
         (Health::Retired, false) => {
             format!("Google retired {model}. Your next message may fail or be answered by a different model.")
         }
-        (Health::Retired, true) => format!(
-            "Your default model, {model}, was retired by Google. New chats may fail or be answered by a different model."
-        ),
+        (Health::Retired, true) => format!("Google retired {model}, your default for new chats."),
         (Health::NotFound, false) => {
             format!("{short} couldn't find {model} the last time this chat used it. Your next message may fail.")
         }
@@ -818,6 +899,13 @@ pub fn health_sentence(health: Health, service: Service, model: &str, back_at: &
             format!("{short} no longer lists your default model, {model}. New chats may fail.")
         }
     }
+}
+
+/// The Retired sentence of a conversation that follows the default, so new chats use its model too.
+pub fn retired_here_and_new(model: &str) -> String {
+    format!(
+        "This chat and new chats use {model}, which Google retired. Your next message may fail or be answered by a different model."
+    )
 }
 
 /// A Google key card's plan line (R8).

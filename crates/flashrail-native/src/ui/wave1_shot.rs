@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use flashrail_core::ai::approval::{AiAsking, Asking};
 use flashrail_core::ai::catalog::{
-    words, Access, Choice, ChoiceGroup, Choices, Fix, FixAction, Group, Health, ModelOffer, Service,
-    Standing, Tone, Who, SETTINGS_KEYS,
+    words, Access, Choice, ChoiceGroup, Choices, Fix, FixAction, Group, Health, ModelOffer,
+    PlanChoice, Service, Standing, Tone, Who, SETTINGS_KEYS,
 };
 use flashrail_core::ai::chat::{
     AiDone, AiSaid, AiUsed, AiUsing, Finished, Spent, Step, Summary, Turn, Used,
@@ -1092,6 +1092,9 @@ fn health_rows(open: &str) -> Vec<Summary> {
             line: model.into(),
             standing: shot_standing(health, model, false),
             follows_default: false,
+            plan: PlanChoice::Unknown,
+            place: String::new(),
+            local: false,
         }),
     })
     .collect()
@@ -1119,7 +1122,7 @@ fn shot_choices(many: bool) -> Choices {
     let mut flash = shot_offer(
         "gemini-3.8-flash",
         "Gemini 3.8 Flash",
-        words::free_or_paid(Some(0.005)),
+        words::free_or_paid(),
         Some(0.005),
         true,
     );
@@ -1127,7 +1130,7 @@ fn shot_choices(many: bool) -> Choices {
     let mut google = vec![
         flash.clone(),
         shot_offer("gemini-3.8-pro", "Gemini 3.8 Pro", words::paid_only(Some(0.02)), Some(0.02), true),
-        shot_offer("gemini-3.8-flash-lite", "Gemini 3.8 Flash-Lite", words::free_or_paid(Some(0.001)), Some(0.001), true),
+        shot_offer("gemini-3.8-flash-lite", "Gemini 3.8 Flash-Lite", words::free_or_paid(), Some(0.001), true),
         shot_offer("gemini-2.5-pro", "Gemini 2.5 Pro", words::retired(), None, false),
     ];
     if many {
@@ -1139,7 +1142,7 @@ fn shot_choices(many: bool) -> Choices {
             ("gemini-3.5-pro", "Gemini 3.5 Pro"),
             ("gemini-3.0-flash", "Gemini 3.0 Flash"),
         ] {
-            google.push(shot_offer(id, name, words::free_or_paid(Some(0.004)), Some(0.004), true));
+            google.push(shot_offer(id, name, words::free_or_paid(), Some(0.004), true));
         }
     }
     Choices {

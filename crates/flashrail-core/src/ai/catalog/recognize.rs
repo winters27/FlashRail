@@ -86,6 +86,8 @@ pub struct Screened {
     pub key: String,
     pub words: String,
     pub several: bool,
+    /// Every full-shape key found, with its service, in the order they appear.
+    pub keys: Vec<(Service, String)>,
 }
 
 /// Every full-shape key of a named service anywhere in `text` (R3, R24).
@@ -101,9 +103,10 @@ pub fn screen(text: &str) -> Option<Screened> {
     }
 
     let several = found.len() > 1;
-    let (key, service) = found.into_iter().next()?;
+    let (key, service) = found.first().cloned()?;
     let words = if several { words::pasted_keys() } else { words::pasted_key(service) };
-    Some(Screened { service, key, words, several })
+    let keys = found.into_iter().map(|(key, service)| (service, key)).collect();
+    Some(Screened { service, key, words, several, keys })
 }
 
 /// The first 16 lowercase hex characters of the key's SHA-256.
@@ -255,6 +258,9 @@ mod tests {
         );
         let screened = screen(&paste).expect("screened");
         assert!(screened.several);
+        let services: Vec<Service> = screened.keys.iter().map(|(service, _)| *service).collect();
+        assert_eq!(services, [Service::Google, Service::OpenAi, Service::Anthropic, Service::Xai]);
+        assert_eq!(screened.keys[0].1, google());
         assert_eq!(screened.words, "That message holds what look like API keys, so FlashRail didn't send it.");
 
         let bracketed = screen(&format!("({})", anthropic())).expect("screened");

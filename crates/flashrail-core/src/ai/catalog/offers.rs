@@ -46,7 +46,7 @@ fn billing(plan: Plan) -> Billing {
     }
 }
 
-fn on_this_pc(base_url: &str) -> bool {
+pub(super) fn on_this_pc(base_url: &str) -> bool {
     let lower = base_url.to_ascii_lowercase();
     lower.contains("://localhost") || lower.contains("://127.") || lower.contains("://[::1]")
 }
@@ -69,12 +69,12 @@ fn google_access(tier: GoogleTier, billing: Billing, per_day: Option<u32>, cost:
         ),
         (GoogleTier::Free | GoogleTier::Gemma, Billing::Unknown) => (
             Access::FreeOrPaid,
-            words::free_or_paid(cost),
+            words::free_or_paid(),
             Tone::Neutral,
             cost.map(words::if_billed).unwrap_or_default(),
         ),
-        (GoogleTier::PaidOnly, Billing::Free) => (Access::NotOnPlan, words::not_on_plan(), Tone::Caution, String::new()),
-        (GoogleTier::PaidOnly, Billing::Unknown) => (Access::PaidOnly, words::paid_only(cost), Tone::Caution, String::new()),
+        (GoogleTier::PaidOnly, Billing::Free) => (Access::NotOnPlan, words::not_on_plan(), Tone::Paid, String::new()),
+        (GoogleTier::PaidOnly, Billing::Unknown) => (Access::PaidOnly, words::paid_only(cost), Tone::Paid, String::new()),
         (GoogleTier::Free | GoogleTier::PaidOnly, Billing::Paid) => paid_or_unchecked(cost),
         (GoogleTier::Unknown, _) => (Access::Unchecked, words::unchecked(), Tone::Neutral, String::new()),
     }
@@ -197,6 +197,11 @@ pub fn build(inputs: &OfferInputs) -> Vec<ModelOffer> {
             }
 
             let chat = model.chat;
+            if !chat {
+                label = words::not_a_chat_model();
+                tone = Tone::Unavailable;
+                detail = String::new();
+            }
             let group = if !chat {
                 Group::NotForChat
             } else if matches!(access, Access::Retired { .. }) {
@@ -306,7 +311,7 @@ mod tests {
 
         let suggested = suggest(&offers, Service::Google).expect("suggested");
         assert_eq!(suggested.id, "gemini-3.8-flash");
-        assert_eq!(suggested.label, "Free on the free plan · about 0.5¢ if billed");
+        assert_eq!(suggested.label, "Free on the free plan");
         assert_eq!(suggested.detail, "If billed, about 0.5¢ a question");
         assert_eq!(suggested.tone, Tone::Neutral);
 
@@ -315,6 +320,10 @@ mod tests {
 
         let find = |id: &str| offers.iter().find(|offer| offer.id == id).expect(id);
         assert_eq!(find("gemini-4-neon").label, "Only if billed · about 2¢ a question");
+        assert_eq!(find("gemini-4-neon").tone, Tone::Paid);
+        let not_chat = offers.iter().find(|offer| offer.group == Group::NotForChat).expect("a model that cannot chat");
+        assert_eq!((not_chat.label.as_str(), not_chat.tone, not_chat.detail.as_str()), ("Not a chat model", Tone::Unavailable, ""));
+        assert!(!not_chat.pickable);
         assert_eq!(find("gemini-2.5-pro").label, "Google retired this model");
         assert_eq!(find("gemini-2.5-pro").group, Group::Gone);
         assert!(!find("gemini-2.5-pro").pickable);

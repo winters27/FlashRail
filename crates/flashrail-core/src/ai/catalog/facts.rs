@@ -144,9 +144,29 @@ impl Facts {
 }
 
 fn free_tier(refusal: &Refusal) -> bool {
-    refusal.message.contains("free_tier")
-        || refusal.message.contains("FreeTier")
-        || refusal.quotas.iter().any(|quota| quota.id.contains("FreeTier"))
+    let lower = refusal.message.to_ascii_lowercase();
+    lower.contains("free_tier") || lower.contains("freetier") || refusal.quotas.iter().any(|quota| quota.id.contains("FreeTier"))
+}
+
+fn retry_in_hours(lower: &str) -> bool {
+    lower.split("retry in ").skip(1).any(|rest| {
+        let number: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let unit = rest[number.len()..].trim_start();
+        number.parse::<f64>().is_ok_and(|hours| hours >= 1.0) && unit.starts_with('h')
+    })
+}
+
+fn limit_in(lower: &str) -> Option<u64> {
+    lower.split("limit: ").skip(1).find_map(|rest| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    })
+}
+
+fn daily_limit_in_message(refusal: &Refusal) -> bool {
+    let lower = refusal.message.to_ascii_lowercase();
+    lower.contains("free_tier")
+        && (lower.contains("perday") || refusal.retry_seconds.is_some_and(|seconds| seconds >= 3_600) || retry_in_hours(&lower))
 }
 
 fn names_model(quota: &Quota, key: &str) -> bool {
@@ -200,18 +220,22 @@ pub fn learn_refusal(facts: &mut KeyFacts, service: Service, model: &str, refusa
                 if none_left {
                     refuse(facts, &key, Refused::NotOnPlan, now);
                 }
-                let per_day = refusal
+                let from_quota = refusal
                     .quotas
                     .iter()
                     .filter(|quota| quota.id.contains("PerDay"))
                     .find_map(|quota| quota.value.filter(|value| *value > 0));
-                if let Some(per_day) = per_day {
+                let from_message = !none_left && daily_limit_in_message(refusal);
+                if from_quota.is_some() || from_message {
                     let until = words::next_pacific_midnight(now);
                     if facts.limited_until.get(&key) != Some(&until) {
                         facts.limited_until.insert(key.clone(), until);
                         facts.limited_at.insert(key.clone(), now);
                     }
-                    facts.daily.insert(key.clone(), u32::try_from(per_day).unwrap_or(u32::MAX));
+                    let per_day = from_quota.or_else(|| limit_in(&refusal.message.to_ascii_lowercase()).filter(|limit| *limit > 0));
+                    if let Some(per_day) = per_day {
+                        facts.daily.insert(key.clone(), u32::try_from(per_day).unwrap_or(u32::MAX));
+                    }
                 }
             }
             429 if refusal.quotas.iter().any(|quota| quota.id.contains("PerProjectPerModel")) => paid_seen(facts, now),

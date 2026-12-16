@@ -491,6 +491,7 @@ fn press_key_button(
             })
             .detach();
         }
+        KeyButton::UseForNewChats { .. } => {}
     }
 }
 

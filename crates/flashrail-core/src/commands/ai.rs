@@ -117,14 +117,14 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
 
     let Some(chosen) = chosen(&settings) else {
         let nobody = settings.providers.is_empty();
+        let standing = nobody.then(|| standing_in(&settings, &Default::default(), None));
         return Ok(Ready {
             ready: false,
-            why_not: if nobody {
-                "Nothing is set up to answer yet.".to_string()
-            } else {
-                "No provider is chosen.".to_string()
+            why_not: match &standing {
+                Some(_) => words::no_key_in_settings(),
+                None => "No provider is chosen.".to_string(),
             },
-            standing: nobody.then(|| standing_in(&settings, &Default::default(), None)),
+            standing,
             ..Ready::default()
         });
     };
@@ -594,6 +594,11 @@ pub async fn ai_add_key(core: &'static Core, text: String, service: Option<Servi
     keys::add_key(core, text, service, replace).await
 }
 
+/// Checks and saves each key in a paste of several, never replacing a key already held.
+pub async fn ai_add_keys(core: &'static Core, text: String) -> Vec<KeyCheck> {
+    keys::add_keys(core, text).await
+}
+
 /// Saves a pasted key without checking it.
 pub async fn ai_add_key_unchecked(core: &'static Core, text: String, service: Option<Service>) -> KeyCheck {
     keys::add_key_unchecked(core, text, service).await
@@ -724,6 +729,7 @@ pub fn ai_spending(core: &'static Core) -> Spending {
     let today = crate::dates::today();
     let report = core.ledger.report(today);
     let providers = core.prefs.inner.try_lock().map(|prefs| prefs.ai.providers.clone()).unwrap_or_default();
+    let plan = keys::google_plan(core, &providers);
     let mut this_month = Spent::default();
     let mut all_time = Spent::default();
     for usage in &report {
@@ -735,14 +741,14 @@ pub fn ai_spending(core: &'static Core) -> Spending {
         .map(|usage| ServiceSpend {
             provider_id: usage.provider.clone(),
             name: service_name(&providers, &usage.provider),
-            this_month: words::spent(&usage.month_to_date.spent),
+            this_month: words::spent_on(&usage.month_to_date.spent, plan),
             answers_this_month: usage.month_to_date.spent.answers,
         })
         .collect();
     Spending {
-        this_month: words::spent(&this_month),
-        all_time: words::spent(&all_time),
-        rail_foot: words::this_month(&this_month),
+        this_month: words::spent_on(&this_month, plan),
+        all_time: words::spent_on(&all_time, plan),
+        rail_foot: words::this_month_on(&this_month, plan),
         by_service,
         checked: words::checked(plans::oldest_checked(), today),
     }

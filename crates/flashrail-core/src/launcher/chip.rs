@@ -124,7 +124,13 @@ pub fn label(face: &Face) -> String {
 /// `None` when somebody is: said where the search still is, so nothing has to be undone to get
 /// back to what was typed.
 pub fn not_ready(asker: &Asker) -> Option<String> {
-    (!asker.ready).then(|| format!("{} Set one up in Settings.", asker.why_not))
+    (!asker.ready).then(|| {
+        if asker.why_not.contains("Settings") {
+            asker.why_not.clone()
+        } else {
+            format!("{} Set one up in Settings.", asker.why_not)
+        }
+    })
 }
 
 /// What a rest on the chip shows.

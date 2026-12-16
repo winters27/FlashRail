@@ -6,7 +6,7 @@ use std::time::Duration;
 use flashrail_core::ai::approval::Asking;
 use flashrail_core::ai::catalog::{
     words, Access, ChoiceGroup, Choices, Fix, FixAction, Group, Health, KeyCheck, ModelOffer,
-    Service, Spending, Standing, Tone, Verdict, Who,
+    PlanChoice, Service, Spending, Standing, Tone, Verdict, Who,
 };
 use flashrail_core::ai::chat::{AiSaid, Finished, Summary, Turn};
 use flashrail_core::commands::ai::AskOpen;
@@ -67,6 +67,9 @@ fn who(standing: Standing) -> Who {
         line: "Model A".into(),
         standing,
         follows_default: false,
+        plan: PlanChoice::Unknown,
+        place: String::new(),
+        local: false,
     }
 }
 

@@ -209,7 +209,16 @@ pub enum Verdict {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum KeyButton { CheckAgain, SaveAnyway, Replace, KeepOld, ChooseService, OpenChat }
+pub enum KeyButton {
+    CheckAgain,
+    SaveAnyway,
+    Replace,
+    KeepOld,
+    ChooseService,
+    OpenChat,
+    /// Makes the new key's suggestion the model new chats use (`ai_set_default`).
+    UseForNewChats { provider_id: String, model: String, name: String },
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,6 +236,17 @@ pub struct KeyCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PlanChoice { Free, Billed, Unknown }
+
+impl Plan {
+    /// What the plan means for costs: free, billed (paid or the free plan not offered), or unknown.
+    pub fn choice(self) -> PlanChoice {
+        match self {
+            Plan::Unknown => PlanChoice::Unknown,
+            Plan::Free { .. } => PlanChoice::Free,
+            Plan::Paid { .. } | Plan::NotOffered { .. } => PlanChoice::Billed,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -312,6 +332,12 @@ pub struct Who {
     pub standing: Standing,
     /// No answerer recorded: the conversation follows the default, so its banner is default-scoped.
     pub follows_default: bool,
+    /// The answering key's Google plan, for the chat tally's cost words.
+    pub plan: PlanChoice,
+    /// Where the answer comes from: "" for a key, "on this PC", "on a computer on your network", "through Claude Code".
+    pub place: String,
+    /// The answering model runs on this PC or the network, so its speed is worth showing.
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

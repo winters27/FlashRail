@@ -7,7 +7,7 @@ use chrono::TimeZone;
 use super::offers::{self, OfferInputs};
 use super::{
     listing, model_key, plans, recognize, settings_key, words, Access, Fix, FixAction, Health, KeyFacts, ModelOffer,
-    Plan, PlanSource, Refused, Service, Standing, Verdict, Who, SETTINGS_KEYS,
+    Plan, PlanChoice, PlanSource, Refused, Service, Standing, Verdict, Who, SETTINGS_KEYS,
 };
 use crate::ai::chat::Answerer;
 use crate::ai::provider::{short_model, Provider};
@@ -210,11 +210,12 @@ fn suggestion(
 fn continue_fix(found: Option<(String, ModelOffer)>, scoped: bool) -> Option<Fix> {
     let (provider, offer) = found?;
     let cost = offer.rate.map(|rate| offers::question_cost(rate, None));
-    let note = words::access_note(&offer.access, cost);
     let model = offer.id.clone();
     Some(if scoped {
+        let note = words::access_note(&offer.access, cost);
         Fix { label: words::use_for_new_chats(&offer.name, note.as_deref()), action: FixAction::SetDefault { provider, model } }
     } else {
+        let note = words::continue_note(&offer.access, cost);
         Fix { label: words::continue_with(&offer.name, note.as_deref()), action: FixAction::Switch { provider, model } }
     })
 }
@@ -306,14 +307,27 @@ pub fn who(inputs: &HealthInputs) -> Option<Who> {
     let target = target(inputs)?;
     let model_name = model_name(inputs, &target);
     let follows_default = inputs.answerer.is_none();
+    let mut standing = standing_of(inputs, Some(&target));
+    if follows_default && standing.health == Health::Retired {
+        standing.sentence = words::retired_here_and_new(&model_name);
+    }
+    let service = target.provider.map(Service::of);
+    let on_this_pc = target.provider.is_some_and(|provider| offers::on_this_pc(&provider.base_url));
+    let plan = target
+        .provider
+        .and_then(|provider| facts_for(inputs, provider))
+        .map_or(PlanChoice::Unknown, |facts| facts.plan.choice());
     Some(Who {
         provider_id: target.provider_id.clone(),
         provider_name: provider_name(&target),
         model: target.model.clone(),
         line: if follows_default { format!("Next answer: {model_name}") } else { model_name.clone() },
         model_name,
-        standing: standing_of(inputs, Some(&target)),
+        standing,
         follows_default,
+        plan,
+        place: service.map(|service| words::answer_place(service, on_this_pc)).unwrap_or_default(),
+        local: service == Some(Service::Local),
     })
 }
 
@@ -470,7 +484,7 @@ mod tests {
             said.fixes[0].action,
             FixAction::OpenUrl { url: "https://platform.openai.com/settings/organization/billing".into() }
         );
-        assert_eq!(said.fixes[1].label, "Continue with Gemini 3.8 Flash (free on the free plan, about 0.5¢ if billed)");
+        assert_eq!(said.fixes[1].label, "Continue with Gemini 3.8 Flash · free plan");
         assert_eq!(said.fixes[1].action, switch("google", "gemini-3.8-flash"));
 
         let said = Case::new(Some(("openai", "gpt-6-luna")))
@@ -484,7 +498,7 @@ mod tests {
             .facts("google", |facts| facts.plan = Plan::Free { since: NOW, source: PlanSource::Said })
             .standing();
         assert_eq!((said.health, said.word.as_str()), (Health::NotOnPlan, "Not on free plan"));
-        assert_eq!(said.fixes[0].label, "Continue with Gemini 3.8 Flash (free on Google's free plan)");
+        assert_eq!(said.fixes[0].label, "Continue with Gemini 3.8 Flash · free plan");
         assert_eq!(said.fixes[1].action, FixAction::OpenPicker);
 
         let said = Case::new(Some(("google", "gemini-3.8-flash")))
@@ -662,8 +676,10 @@ mod tests {
         assert_eq!(who.standing.health, Health::Retired);
         assert_eq!(
             who.standing.sentence,
-            "Your default model, Gemini 2.5 Pro, was retired by Google. New chats may fail or be answered by a different model."
+            "This chat and new chats use Gemini 2.5 Pro, which Google retired. Your next message may fail or be answered by a different model."
         );
+        assert_eq!(standing(&retired.inputs()).sentence, "Google retired Gemini 2.5 Pro, your default for new chats.");
+        assert_eq!((who.place.as_str(), who.local, who.plan), ("", false, PlanChoice::Unknown));
         assert_eq!(who.standing.fixes[0].action, FixAction::SetDefault { provider: "google".into(), model: "gemini-3.8-flash".into() });
         assert!(who.standing.fixes[0].label.starts_with("Use Gemini 3.8 Flash for new chats ("));
 
@@ -671,5 +687,9 @@ mod tests {
         let who = super::who(&answered.inputs()).expect("who");
         assert!(!who.follows_default);
         assert_eq!(who.line, "GPT-6 Luna");
+
+        let planned = Case::new(Some(("google", "gemini-3.8-flash")))
+            .facts("google", |facts| facts.plan = Plan::Free { since: NOW, source: PlanSource::Said });
+        assert_eq!(super::who(&planned.inputs()).expect("who").plan, PlanChoice::Free);
     }
 }

@@ -36,7 +36,7 @@ fn quick_ai_asks_as_tab_asks() {
     assert_eq!(
         (asked.message.as_str(), asked.follow),
         (
-            "Nothing is set up to answer yet. Set one up in Settings.",
+            "No AI key yet. Add one in Settings: Google AI Studio gives one with a free plan in most countries.",
             Follow::Nothing
         )
     );

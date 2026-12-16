@@ -223,7 +223,9 @@ impl AskView {
                     .update(cx, |input, cx| input.set_value("", window, cx));
             }
             Press::EditMessage => self.pasted = None,
-            Press::Key(KeyButton::ChooseService | KeyButton::OpenChat) => {}
+            Press::Key(
+                KeyButton::ChooseService | KeyButton::OpenChat | KeyButton::UseForNewChats { .. },
+            ) => {}
         }
         if !opens_picker {
             self.composer.update(cx, |input, cx| input.focus(window, cx));

@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use flashrail_core::ai::catalog::facts::{learn_answer, learn_refusal};
 use flashrail_core::ai::catalog::listing::{refusal_of, verdict_of};
 use flashrail_core::ai::catalog::recognize::fingerprint;
+use flashrail_core::ai::chat::{Billed, Finished};
 use flashrail_core::ai::catalog::{
-    AiCatalogChanged, Health, KeyButton, KeyCheck, KeyFacts, ListedModel, Listing, Plan, PlanChoice, PlanSource, Refused,
-    Service, Surface, Verdict,
+    words, AiCatalogChanged, Health, KeyButton, KeyCheck, KeyFacts, ListedModel, Listing, Plan, PlanChoice, PlanSource,
+    Refused, Service, Surface, Verdict,
 };
 use flashrail_core::ai::provider::Provider;
 use flashrail_core::commands::ai;
@@ -890,4 +891,177 @@ fn a_free_model_answered_under_its_paid_id_is_priced_free() {
     assert!(asked[0].contains("google/gemma-4-31b-it:free"), "{}", asked[0]);
     let spent = ai::ai_spent(core);
     assert_eq!((spent.free, spent.unpriced), (1, 0), "{spent:?}");
+}
+
+#[test]
+fn a_new_key_never_waits_past_the_last_offset() {
+    let (_temp, core) = fresh();
+    core.catalogs.set_retry_offsets(vec![Duration::from_millis(200), Duration::from_millis(400), Duration::from_millis(600)]);
+    let (_, served) = stand_in(core, Service::Google, vec![google_not_on_yet(); 4]);
+
+    let started = Instant::now();
+    let check = add(core, &google_key('t'));
+    let took = started.elapsed();
+    assert_eq!(served.join().expect("served").len(), 4);
+    assert_eq!(check.verdict, Verdict::NotAccepted);
+    assert!(took < Duration::from_millis(900), "the re-checks waited {took:?} (offsets add up to 1.2 s when each counts from the last try)");
+}
+
+fn openai_default(key: &str) -> (DataDir, &'static Core) {
+    quiet_core(Some(json!({
+        "provider": "openai",
+        "providers": [{
+            "id": "openai",
+            "name": "OpenAI",
+            "wire": "openAi",
+            "baseUrl": "http://127.0.0.1:1/v1",
+            "apiKey": key,
+            "model": "gpt-6-luna",
+        }]
+    })))
+}
+
+#[test]
+fn a_working_key_replaces_a_failing_default() {
+    let failing = openai_key('d');
+    let (_temp, core) = openai_default(&failing);
+    core.keys.reset("openai", &fingerprint(&failing), "dddd", Verdict::NoCredit, None, NOW);
+    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models())]);
+
+    let check = add(core, &google_key('n'));
+    served.join().expect("served");
+    assert!(check.saved);
+    assert_eq!(check.words, "Google accepted this key. New chats now use Gemini 3.8 Flash.");
+    assert_eq!(check.buttons, vec![KeyButton::OpenChat]);
+    let settings = ai_settings(core);
+    assert_eq!(settings.provider, "google");
+    let google = settings.providers.iter().find(|provider| provider.id == "google").expect("google");
+    assert_eq!(google.model, "gemini-3.8-flash");
+}
+
+#[test]
+fn a_working_default_is_kept_and_offered() {
+    let (_temp, core) = fresh();
+    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models())]);
+    assert!(add(core, &google_key('k')).saved);
+    served.join().expect("served");
+    let (_, served) = stand_in(core, Service::OpenAi, vec![json_ok(r#"{"data":[{"id":"gpt-6-luna","created":2},{"id":"gpt-5.4-mini","created":1}]}"#)]);
+
+    let check = add(core, &openai_key('k'));
+    served.join().expect("served");
+    assert!(check.saved);
+    assert!(check.words.starts_with("OpenAI accepted this key."), "{}", check.words);
+    assert_eq!(ai_settings(core).provider, "google", "a working default is kept");
+    assert_eq!(check.buttons.len(), 2, "{:?}", check.buttons);
+    assert_eq!(check.buttons[0], KeyButton::OpenChat);
+    let KeyButton::UseForNewChats { provider_id, model, name } = &check.buttons[1] else {
+        panic!("not offered for new chats: {:?}", check.buttons);
+    };
+    assert_eq!((provider_id.as_str(), model.as_str()), ("openai", "gpt-6-luna"));
+    assert_eq!(words::key_button(&check.buttons[1]), format!("Use {name} for new chats"));
+
+    block(core, ai::ai_set_default(core, provider_id.clone(), model.clone())).expect("set");
+    assert_eq!(ai_settings(core).provider, "openai");
+}
+
+#[test]
+fn an_env_paste_adds_each_key() {
+    let (_temp, core) = fresh();
+    let (_, google) = stand_in(core, Service::Google, vec![json_ok(&google_models()), json_ok(&google_models())]);
+    let (_, openai) = stand_in(core, Service::OpenAi, vec![json_ok(r#"{"data":[{"id":"gpt-6-luna","created":2}]}"#)]);
+    let paste = format!(
+        "GEMINI_API_KEY={}\nOPENAI_API_KEY=\"{}\"\nGOOGLE_API_KEY={}\n",
+        google_key('e'),
+        openai_key('e'),
+        google_key('f')
+    );
+
+    let checks = block(core, ai::ai_add_keys(core, paste));
+    google.join().expect("served");
+    openai.join().expect("served");
+    let said: Vec<(Option<Service>, Verdict, bool)> = checks.iter().map(|check| (check.service, check.verdict, check.saved)).collect();
+    assert_eq!(
+        said,
+        vec![
+            (Some(Service::Google), Verdict::Accepted, true),
+            (Some(Service::OpenAi), Verdict::Accepted, true),
+            (Some(Service::Google), Verdict::AskReplace, false),
+        ]
+    );
+    assert_eq!(checks[2].words, "Google accepted this key. To use it instead of your key ending eeee, add it on its own.");
+    assert!(checks[2].buttons.is_empty(), "{:?}", checks[2].buttons);
+    assert!(!format!("{checks:?}").contains(&google_key('f')));
+
+    let settings = ai_settings(core);
+    assert_eq!(settings.providers.len(), 2);
+    let google = settings.providers.iter().find(|provider| provider.id == "google").expect("google");
+    assert_eq!(google.api_key, google_key('e'));
+}
+
+#[test]
+fn a_plan_answer_settles_the_maybe_words() {
+    let (_temp, core) = two_answerers(1, 1, "gemini-3.8-flash");
+    let maybe = Finished { cost: Some(0.002), billed: Billed::Maybe, ..Finished::default() };
+    let today = flashrail_core::ai::ledger::day_key(flashrail_core::dates::today());
+    core.ledger.record("google", "gemini-3.8-flash", &maybe, NOW, &today);
+    let words_of = |core: &'static Core| {
+        let spending = ai::ai_spending(core);
+        (spending.this_month.short, spending.this_month.long, spending.by_service[0].this_month.long.clone(), spending.rail_foot)
+    };
+
+    let (short, _, _, _) = words_of(core);
+    assert_eq!(short, "Free plan or under 1¢");
+
+    block(core, ai::ai_set_plan(core, "google".into(), PlanChoice::Free));
+    let (short, long, row, foot) = words_of(core);
+    assert_eq!((short.as_str(), long.as_str()), ("Free", "Free so far on Google's free plan"));
+    assert_eq!(row, "Free so far on Google's free plan");
+    assert_eq!(foot, "This month: free");
+
+    block(core, ai::ai_set_plan(core, "google".into(), PlanChoice::Billed));
+    let (short, long, row, _) = words_of(core);
+    assert_eq!((short.as_str(), long.as_str(), row.as_str()), ("Under 1¢", "Under 1¢ so far", "Under 1¢ so far"));
+}
+
+#[test]
+fn a_daily_limit_is_learned_from_the_message_alone() {
+    let model = "gemini-3.8-flash";
+    let learned = |body: String| {
+        let refusal = refusal_of(429, &body, "");
+        let mut facts = KeyFacts::default();
+        learn_refusal(&mut facts, Service::Google, model, &refusal, verdict_of(Service::Google, "", &refusal), NOW);
+        facts
+    };
+    let refused = |message: &str, details: serde_json::Value| {
+        json!({ "error": { "code": 429, "message": message, "status": "RESOURCE_EXHAUSTED", "details": details } }).to_string()
+    };
+
+    let facts = learned(refused(
+        "Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 250, model: gemini-3.8-flash. Please retry in 5h2m3.1s.",
+        json!([]),
+    ));
+    assert!(facts.limited_until.get(model).is_some_and(|until| *until > NOW), "{:?}", facts.limited_until);
+    assert_eq!(facts.limited_at.get(model), Some(&NOW));
+    assert_eq!(facts.daily.get(model), Some(&250));
+    assert!(facts.refused.is_empty(), "{:?}", facts.refused);
+
+    let facts = learned(refused(
+        "Quota exceeded for metric: generate_content_FREE_TIER_requests",
+        json!([{ "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "7200s" }]),
+    ));
+    assert!(facts.limited_until.contains_key(model), "a retry of two hours is a daily limit");
+    assert!(facts.daily.is_empty());
+
+    let facts = learned(refused(
+        "Quota exceeded for quota metric 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' of generate_content_free_tier_requests",
+        json!([]),
+    ));
+    assert!(facts.limited_until.contains_key(model), "a per-day quota named in the message is a daily limit");
+
+    let facts = learned(refused(
+        "Quota exceeded for metric: generate_content_free_tier_requests, limit: 15. Please retry in 41.5s.",
+        json!([{ "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "41s" }]),
+    ));
+    assert!(facts.limited_until.is_empty(), "a per-minute limit is not a daily one: {:?}", facts.limited_until);
+    assert!(facts.daily.is_empty());
 }

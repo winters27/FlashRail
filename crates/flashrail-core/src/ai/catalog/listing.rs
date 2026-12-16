@@ -32,6 +32,8 @@ pub struct Refusal {
     pub reasons: Vec<String>,
     pub detail_code: Option<String>,
     pub quotas: Vec<Quota>,
+    /// Whole seconds from a `RetryInfo` detail's `retryDelay` ("3600s").
+    pub retry_seconds: Option<u64>,
 }
 
 /// Why a listing could not be had.
@@ -109,7 +111,14 @@ pub fn refusal_of(status: u16, body: &str, key: &str) -> Refusal {
         })
         .collect();
 
-    Refusal { status, message: redact(&message, key), code, status_word, reasons, detail_code, quotas }
+    let retry_seconds = listed
+        .iter()
+        .filter_map(|detail| detail.get("retryDelay").and_then(Value::as_str))
+        .find_map(|delay| delay.trim().strip_suffix('s').and_then(|seconds| seconds.trim().parse::<f64>().ok()))
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .map(|seconds| seconds as u64);
+
+    Refusal { status, message: redact(&message, key), code, status_word, reasons, detail_code, quotas, retry_seconds }
 }
 
 /// What a listing's answer says about the key (4.3, R6, R27).

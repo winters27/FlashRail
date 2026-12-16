@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::health::{self, HealthInputs};
 use super::listing::{self, FetchError, Refusal};
 use super::offers::{self, OfferInputs};
 use super::recognize::{self, recognize};
@@ -211,7 +212,7 @@ fn superseded(check: KeyCheck) -> KeyCheck {
     KeyCheck { verdict: Verdict::Superseded, ..check }
 }
 
-async fn save_provider(core: &'static Core, service: Service, generation: u64, new: Provider) -> Saved {
+async fn save_provider(core: &'static Core, service: Service, generation: u64, new: Provider, take_default: bool) -> Saved {
     let mut stale = false;
     let saved = crate::commands::settings::change_preferences(core, |prefs| {
         if !core.catalogs.is_newest(service, generation) {
@@ -224,9 +225,10 @@ async fn save_provider(core: &'static Core, service: Service, generation: u64, n
             Some(held) => *held = new.clone(),
             None => ai.providers.push(new.clone()),
         }
+        let takes = can_chat(&new) && (take_default || before.is_none());
         match before {
+            _ if takes => ai.provider = new.id.clone(),
             Some(before) => ai.provider = before.id,
-            None if can_chat(&new) => ai.provider = new.id.clone(),
             None => {}
         }
     })
@@ -280,11 +282,26 @@ async fn save_checked(core: &'static Core, check: KeyCheck, saving: Saving) -> K
     let usage = core.ledger.report(crate::dates::today());
     let listing = checked.listing.clone().unwrap_or_default();
     let offers = offers_for(&candidate, Some(&fresh), &listing, &usage);
-    candidate.model = chosen_model(&offers, service, existing.as_ref(), &fallback_model);
+    let accepted = matches!(checked.verdict, Verdict::Accepted | Verdict::AcceptedUnlisted);
+    let suggested = offers::suggest(&offers, service)
+        .filter(|_| accepted)
+        .map(|offer| (offer.id.clone(), offer.name.clone()));
+    let default = default_health(core).await;
+    let take_default = suggested.is_some() && default.as_ref().is_some_and(|(_, health)| FAILING_DEFAULT.contains(health));
+    candidate.model = match &suggested {
+        Some((model, _)) if take_default => model.clone(),
+        _ => chosen_model(&offers, service, existing.as_ref(), &fallback_model),
+    };
     let offers = offers_for(&candidate, Some(&fresh), &listing, &usage);
     let provider_id = candidate.id.clone();
+    let use_for_new_chats = match (&suggested, &default) {
+        (Some((model, name)), Some((default_id, Health::Works))) if *default_id != provider_id => {
+            Some(KeyButton::UseForNewChats { provider_id: provider_id.clone(), model: model.clone(), name: name.clone() })
+        }
+        _ => None,
+    };
 
-    match save_provider(core, service, generation, candidate).await {
+    match save_provider(core, service, generation, candidate, take_default).await {
         Saved::Superseded => return superseded(check),
         Saved::Failed(why) => return KeyCheck { verdict: Verdict::Unexpected, words: why, ..check },
         Saved::Done => {}
@@ -294,22 +311,54 @@ async fn save_checked(core: &'static Core, check: KeyCheck, saving: Saving) -> K
     core.keys.save(core);
     core.catalogs.publish(core);
 
-    let said = match (checked.verdict, service) {
-        (Verdict::Accepted, Service::Local | Service::ClaudeCode) => {
+    let said = match (checked.verdict, service, &suggested) {
+        (verdict, _, Some((_, name))) if take_default => {
+            words::accepted_now_default(service, verdict == Verdict::AcceptedUnlisted, name)
+        }
+        (Verdict::Accepted, Service::Local | Service::ClaudeCode, _) => {
             words::new_chats_now_use(&default_model_name(core).await)
         }
-        (Verdict::Accepted, _) => words::accepted(service, &default_model_name(core).await),
-        (verdict, _) => refused_words(service, verdict, checked.refusal.as_ref()),
+        (Verdict::Accepted, _, _) => words::accepted(service, &default_model_name(core).await),
+        (verdict, _, _) => refused_words(service, verdict, checked.refusal.as_ref()),
     };
+    let mut offered = buttons(checked.verdict, service, false);
+    offered.extend(use_for_new_chats);
     KeyCheck {
         verdict: checked.verdict,
         words: said,
         saved: true,
         provider_id: Some(provider_id),
         offers,
-        buttons: buttons(checked.verdict, service, false),
+        buttons: offered,
         ..check
     }
+}
+
+const FAILING_DEFAULT: [Health; 7] = [
+    Health::KeyRejected,
+    Health::NoCredit,
+    Health::SpendLimit,
+    Health::KeyRemoved,
+    Health::CantChat,
+    Health::Retired,
+    Health::NotFound,
+];
+
+async fn default_health(core: &'static Core) -> Option<(String, Health)> {
+    let ai = core.prefs.inner.lock().await.ai.clone();
+    let default = chosen(&ai)?;
+    let facts = core.keys.all();
+    let standing = health::standing(&HealthInputs {
+        answerer: None,
+        default: Some(&default),
+        providers: &ai.providers,
+        facts: &facts,
+        today: crate::dates::today(),
+        now: now(),
+        scoped_to_default: true,
+        offers: None,
+    });
+    Some((default.id, standing.health))
 }
 
 /// Checks a pasted key with its service and saves it when the service accepts it (4.2, R2, R4,
@@ -337,14 +386,16 @@ pub async fn add_key(core: &'static Core, text: String, service: Option<Service>
     candidate.base_url = core.catalogs.base_url(service);
     candidate.api_key = key;
 
-    let mut waits = core.catalogs.retry_offsets().into_iter();
+    let started = std::time::Instant::now();
+    let mut offsets = core.catalogs.retry_offsets().into_iter();
     let checked = loop {
         let checked = listed(&candidate, service).await;
         if checked.verdict != Verdict::NotActiveYet {
             break checked;
         }
-        match waits.next() {
-            Some(delay) => {
+        match offsets.next() {
+            Some(offset) => {
+                let delay = offset.saturating_sub(started.elapsed());
                 if !core.catalogs.wait_or_superseded(service, generation, delay).await {
                     return superseded(check);
                 }
@@ -393,6 +444,25 @@ pub async fn add_key(core: &'static Core, text: String, service: Option<Service>
     save_checked(core, check, Saving { service, generation, candidate, existing, checked, fallback_model }).await
 }
 
+/// Checks every full-shape key in pasted text in turn, never replacing a key already held (A3).
+pub async fn add_keys(core: &'static Core, text: String) -> Vec<KeyCheck> {
+    let Some(screened) = recognize::screen(&text) else {
+        return Vec::new();
+    };
+    let mut checks = Vec::new();
+    for (service, key) in screened.keys {
+        let check = add_key(core, key, Some(service), false).await;
+        if check.verdict != Verdict::AskReplace {
+            checks.push(check);
+            continue;
+        }
+        let ai = core.prefs.inner.lock().await.ai.clone();
+        let old_tail = ai.providers.iter().find(|held| Service::of(held) == service).map(tail_of).unwrap_or_default();
+        checks.push(KeyCheck { words: words::add_on_its_own(service, &old_tail), buttons: Vec::new(), ..check });
+    }
+    checks
+}
+
 /// Saves a pasted key without checking it, after the service could not be reached.
 pub async fn add_key_unchecked(core: &'static Core, text: String, service: Option<Service>) -> KeyCheck {
     let (key, service, _, _) = match found_key(core, &text, service) {
@@ -422,7 +492,7 @@ pub async fn add_key_unchecked(core: &'static Core, text: String, service: Optio
     candidate.api_key = key;
     let provider_id = candidate.id.clone();
 
-    match save_provider(core, service, generation, candidate).await {
+    match save_provider(core, service, generation, candidate, false).await {
         Saved::Superseded => return superseded(check),
         Saved::Failed(why) => return KeyCheck { verdict: Verdict::Unexpected, words: why, ..check },
         Saved::Done => {}
@@ -627,6 +697,16 @@ pub async fn set_plan(core: &'static Core, provider_id: &str, plan: PlanChoice) 
         core.keys.save(core);
         core.catalogs.publish(core);
     }
+}
+
+/// The Google key's plan, as spending words read it; unknown without a Google key.
+pub fn google_plan(core: &'static Core, providers: &[Provider]) -> PlanChoice {
+    let facts = core.keys.all();
+    providers
+        .iter()
+        .find(|provider| Service::of(provider) == Service::Google)
+        .and_then(|provider| own_facts(provider, facts.get(&provider.id)))
+        .map_or(PlanChoice::Unknown, |facts| facts.plan.choice())
 }
 
 async fn change_provider(core: &'static Core, provider_id: &str, change: impl FnOnce(&mut Provider) + Send) -> Result<(), String> {
