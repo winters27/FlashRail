@@ -1,6 +1,6 @@
 //! Every sentence the AI setup shows: keys, verdicts, costs, plans, spending and health.
 
-use super::{Access, FreeScope, Health, Plan, PlanButton, PlanLine, PlanSource, Service, SpentWords};
+use super::{Access, FreeScope, Health, KeyButton, Plan, PlanButton, PlanLine, PlanSource, Service, SpentWords};
 use crate::ai::chat::Spent;
 use crate::ai::pricing::Rate;
 use crate::dates::Civil;
@@ -208,6 +208,19 @@ pub fn checking_long(service: Service) -> String {
         Service::Google => "Still checking. Google can take up to a minute to switch on a new key.".to_string(),
         other => format!("Still checking with {}…", other.short()),
     }
+}
+
+/// The label of a button a key check offers, the same in Settings and AI Chat.
+pub fn key_button(button: &KeyButton) -> String {
+    match button {
+        KeyButton::CheckAgain => "Check again",
+        KeyButton::SaveAnyway => "Save anyway",
+        KeyButton::Replace => "Replace",
+        KeyButton::KeepOld => "Keep the old one",
+        KeyButton::ChooseService => "Choose the service",
+        KeyButton::OpenChat => "Open Chat",
+    }
+    .to_string()
 }
 
 fn first_sunday(year: i64, month: i64) -> i64 {
