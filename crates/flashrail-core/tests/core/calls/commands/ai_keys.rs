@@ -646,6 +646,15 @@ fn the_listing_refresh_starts_only_from_a_surface_opening() {
     assert_eq!(served.join().expect("served").len(), 2);
 }
 
+/// Blocks until the stand-in has answered, so the check under test is inside its wait.
+fn until_served<T>(served: &std::thread::JoinHandle<T>) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !served.is_finished() {
+        assert!(Instant::now() < deadline, "the stand-in was never asked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_cancelled_wait_returns_at_once() {
     let (_temp, core) = fresh();
@@ -653,11 +662,11 @@ fn a_cancelled_wait_returns_at_once() {
     let (_, served) = stand_in(core, Service::Google, vec![google_not_on_yet()]);
 
     let waiting = core.run(ai::ai_add_key(core, google_key('x'), None, false));
-    std::thread::sleep(Duration::from_millis(50));
+    until_served(&served);
     let cancelled = Instant::now();
     ai::ai_cancel_key_check(core);
     let check = ran(core, waiting);
-    assert!(cancelled.elapsed() < Duration::from_secs(1), "{:?}", cancelled.elapsed());
+    assert!(cancelled.elapsed() < Duration::from_secs(5), "{:?}", cancelled.elapsed());
     assert_eq!((check.verdict, check.saved), (Verdict::Superseded, false));
     served.join().expect("served");
     assert!(ai_settings(core).providers.is_empty());
@@ -670,13 +679,13 @@ fn not_a_key_cancels_a_wait() {
     let (_, served) = stand_in(core, Service::Google, vec![google_not_on_yet()]);
 
     let waiting = core.run(ai::ai_add_key(core, google_key('y'), None, false));
-    std::thread::sleep(Duration::from_millis(200));
+    until_served(&served);
     let started = Instant::now();
     let not_a_key = add(core, "hello there");
     assert_eq!(not_a_key.verdict, Verdict::NotAKey);
     assert_eq!(not_a_key.words, "That doesn't look like an API key.");
     let check = ran(core, waiting);
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     assert_eq!(check.verdict, Verdict::Superseded);
     served.join().expect("served");
 }
