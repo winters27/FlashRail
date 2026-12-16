@@ -29,11 +29,16 @@ npm run check            # svelte-check
 npm run gate:views       # loads real Raycast extensions
 npm run extensions:fetch # needed once on a fresh clone for the gate
 npm run verify:native-long # the real launcher's long runs, about 10 minutes of the keyboard, then the supervisor at its real thresholds, about 4 more
+npm run verify:prices    # AI price and plan tables were re-read within 90 days
 ```
 
 `verify:native-long` runs at L1.4, before every release, and in any slice that
 touches the launcher window's lifecycle or adds a source that calls into
 Windows; ordinary `verify:native-real` prints it as NOT RUN.
+
+`verify:prices` also runs at L1.4. When it fails, re-read the named provider's
+published prices or plans, update the rows in `ai/pricing.rs` or
+`ai/catalog/plans.rs`, then move that block's `_CHECKED` date.
 
 Run the dev build with `tauri dev`, never a hand-rolled dev server.
 
