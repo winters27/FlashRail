@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use flashrail_core::ai::approval::{AiAsking, Asking};
+use flashrail_core::ai::catalog::AiCatalogChanged;
 use flashrail_core::ai::chat::{AiDone, AiFailed, AiSaid, AiThinking, AiUsed, AiUsing, Finished, Step, Used};
 use flashrail_core::bus::{Bus, Event, Subscription};
 use flashrail_core::commands::settings::PreferencesChanged;
@@ -36,6 +37,7 @@ pub struct AskChanges {
     pub stream: Vec<AskStreamEvent>,
     pub preferences: Option<<PreferencesChanged as Event>::Payload>,
     pub system_settings: Option<<SystemSettingChanged as Event>::Payload>,
+    pub catalog: Option<<AiCatalogChanged as Event>::Payload>,
 }
 
 impl AskChanges {
@@ -43,6 +45,7 @@ impl AskChanges {
         self.stream.is_empty()
             && self.preferences.is_none()
             && self.system_settings.is_none()
+            && self.catalog.is_none()
     }
 }
 
@@ -69,14 +72,15 @@ pub struct AskEvents {
     stream: Mutex<VecDeque<AskStreamEvent>>,
     preferences: Slot<PreferencesChanged>,
     system_settings: Slot<SystemSettingChanged>,
+    catalog: Slot<AiCatalogChanged>,
     wake: async_channel::Sender<()>,
     woken: async_channel::Receiver<()>,
     subscriptions: Mutex<Vec<Subscription>>,
 }
 
 impl AskEvents {
-    /// Subscribes to all 7 AI streaming/approval events plus preferences and
-    /// system settings. Must be called BEFORE constructing [`super::AskView`]
+    /// Subscribes to all 7 AI streaming/approval events plus preferences, system
+    /// settings and the AI catalog. Must be called BEFORE constructing [`super::AskView`]
     /// so no `AiAsking` or token event is missed in the open gap.
     pub fn subscribe(bus: &Bus) -> Arc<Self> {
         let (wake, woken) = async_channel::bounded(1);
@@ -84,6 +88,7 @@ impl AskEvents {
             stream: Mutex::new(VecDeque::new()),
             preferences: Slot::default(),
             system_settings: Slot::default(),
+            catalog: Slot::default(),
             wake,
             woken,
             subscriptions: Mutex::new(Vec::new()),
@@ -142,12 +147,20 @@ impl AskEvents {
                 let _ = ev.wake.try_send(());
             })
         };
+        let s_catalog = {
+            let ev = events.clone();
+            bus.subscribe::<AiCatalogChanged>(move |p| {
+                ev.catalog.put(p);
+                let _ = ev.wake.try_send(());
+            })
+        };
 
         *events
             .subscriptions
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = vec![
             s_said, s_think, s_using, s_used, s_done, s_failed, s_asking, s_prefs, s_sys,
+            s_catalog,
         ];
 
         events
@@ -170,6 +183,7 @@ impl AskEvents {
             stream,
             preferences: self.preferences.take(),
             system_settings: self.system_settings.take(),
+            catalog: self.catalog.take(),
         }
     }
 

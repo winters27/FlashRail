@@ -12,6 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flashrail_core::ai::approval::{AiAsking, Asking};
+use flashrail_core::ai::catalog::{
+    words, Access, Choice, ChoiceGroup, Choices, Fix, FixAction, Group, Health, ModelOffer, Service,
+    Standing, Tone, Who, SETTINGS_KEYS,
+};
 use flashrail_core::ai::chat::{
     AiDone, AiSaid, AiUsed, AiUsing, Finished, Spent, Step, Summary, Turn, Used,
 };
@@ -20,7 +24,7 @@ use flashrail_core::clipboard::commands::RawDetail;
 use flashrail_core::clipboard::kind::Kind;
 use flashrail_core::clipboard::monitor::Skipped;
 use flashrail_core::clipboard::store::{Collection, Entry};
-use flashrail_core::commands::ai::AskOpen;
+use flashrail_core::commands::ai::{AskOpen, Ready};
 use flashrail_core::preferences::{Appearance, Theme};
 use flashrail_core::presenter::{Compact, LauncherSize, Look};
 use gpui_kit::{App, AsyncApp};
@@ -133,6 +137,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
         let a_view = opened_ask.view.clone();
         let failures_task = failures_run.clone();
         let fake_task = fake_launcher.clone();
+        let ask_task = fake_ask.clone();
 
         cx.spawn(async move |cx: &mut AsyncApp| {
             polled("wave1 screenshot capture", async move {
@@ -506,6 +511,180 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     });
                 });
 
+                // 06d-07o: who answers each conversation and whether that still works, the
+                // picker, a key typed into the composer and the tally's card.
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.conversations = health_rows("c1");
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                record(a_hwnd, "06d_ask_rail_health_dark");
+
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.conversations = health_rows("c2");
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                record(a_hwnd, "07f_ask_banner_retired_dark");
+
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.conversations = health_rows("");
+                        v.turns.clear();
+                        v.spent = Spent::default();
+                        v.ready.standing = Some(shot_standing(
+                            Health::Retired,
+                            "Gemini 2.5 Pro",
+                            true,
+                        ));
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                record(a_hwnd, "07g_ask_banner_default_dark");
+
+                *ask_task.choices.lock().unwrap_or_else(|p| p.into_inner()) = shot_choices(false);
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.ready = shot_ready();
+                        v.conversations = health_rows("c1");
+                        v.turns = sample_turns();
+                        v.toggle_picker(false, window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+                record(a_hwnd, "07h_ask_picker_dark");
+
+                *ask_task.choices.lock().unwrap_or_else(|p| p.into_inner()) = shot_choices(true);
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.toggle_picker(false, window, cx);
+                        v.toggle_picker(false, window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.search_picker("flash", window, cx)
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                record(a_hwnd, "07i_ask_picker_search_dark");
+
+                let key = format!("AIza{}", "x".repeat(35));
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.toggle_picker(false, window, cx);
+                        v.compose(&format!("Here is my key {key}"), window, cx);
+                        v.send(window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                record(a_hwnd, "07j_ask_pasted_key_dark");
+
+                let (checked, held) = async_channel::bounded::<()>(1);
+                *ask_task
+                    .key_check_held
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(held);
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| v.press_banner(0, window, cx));
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                record(a_hwnd, "07o_ask_add_key_checking_dark");
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.press_banner(1, window, cx);
+                        v.compose("", window, cx);
+                    });
+                });
+                drop(checked);
+
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.spent = Spent {
+                            input: 9_800,
+                            output: 2_600,
+                            cost: Some(0.0042),
+                            unpriced: 0,
+                            rate: Some(45.0),
+                            answers: 3,
+                            generating_ms: 6_200,
+                            ..Default::default()
+                        };
+                        v.ready.price = Some(flashrail_core::ai::pricing::Rate {
+                            input: 0.75,
+                            output: 3.75,
+                        });
+                        v.tally_card_forced = true;
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                record(a_hwnd, "07k_ask_tally_hover_dark");
+
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.tally_card_forced = false;
+                        v.spent = Spent::default();
+                        v.turns.clear();
+                        v.conversations.clear();
+                        v.ready = Ready {
+                            ready: false,
+                            standing: Some(shot_standing(Health::NoKey, "", true)),
+                            ..Ready::default()
+                        };
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                record(a_hwnd, "07m_ask_no_key_dark");
+
+                *ask_task.choices.lock().unwrap_or_else(|p| p.into_inner()) = shot_empty_choices();
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.ready = shot_ready();
+                        v.conversations = health_rows("c3");
+                        v.turns = sample_turns();
+                        v.toggle_picker(false, window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+                record(a_hwnd, "07n_ask_picker_empty_dark");
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.toggle_picker(false, window, cx);
+                        v.conversations = health_rows("c1");
+                        cx.notify();
+                    });
+                });
+
                 // 08: AI Chat Approval Card (Frost Light)
                 let shown_light = flashrail_core::summon::apply_backdrop(
                     a_hwnd,
@@ -537,6 +716,18 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .timer(Duration::from_millis(420))
                     .await;
                 record(a_hwnd, "08_ask_approval_light");
+
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.asking = None;
+                        v.conversations = health_rows("c3");
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                record(a_hwnd, "07l_ask_banner_light");
 
                 let _ = a_win.update(cx, |_, window, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| v.will_close(window, cx));
@@ -794,6 +985,206 @@ fn seeded_ask_brain() -> FakeAskBrain {
         },
     ];
     brain
+}
+
+/// The fake brain's default for new chats, as the shots start with it.
+fn shot_ready() -> Ready {
+    Ready {
+        ready: true,
+        id: "openai".into(),
+        name: "OpenAI".into(),
+        model: "gpt-5.2".into(),
+        kind: "key".into(),
+        ..Ready::default()
+    }
+}
+
+/// How a conversation on `model` stands with `health`, in the words and fixes the core gives
+/// it; `default` words it for new chats.
+fn shot_standing(health: Health, model: &str, default: bool) -> Standing {
+    let flash = "Gemini 3.8 Flash";
+    let note = words::access_note(&Access::FreeOrPaid, Some(0.005));
+    let fixes = match health {
+        Health::Works => Vec::new(),
+        Health::NoKey => vec![
+            Fix {
+                label: words::get_a_gemini_key(),
+                action: FixAction::OpenUrl {
+                    url: Service::Google.key_page().unwrap_or_default().to_string(),
+                },
+            },
+            Fix {
+                label: words::add_a_key(),
+                action: FixAction::OpenSettings {
+                    section: SETTINGS_KEYS.to_string(),
+                },
+            },
+        ],
+        Health::KeyRemoved => vec![
+            Fix {
+                label: words::continue_with(flash, note.as_deref()),
+                action: FixAction::Switch {
+                    provider: "google".into(),
+                    model: "gemini-3.8-flash".into(),
+                },
+            },
+            Fix {
+                label: words::add_a_key(),
+                action: FixAction::OpenSettings {
+                    section: SETTINGS_KEYS.to_string(),
+                },
+            },
+        ],
+        _ => vec![
+            if default {
+                Fix {
+                    label: words::use_for_new_chats(flash, note.as_deref()),
+                    action: FixAction::SetDefault {
+                        provider: "google".into(),
+                        model: "gemini-3.8-flash".into(),
+                    },
+                }
+            } else {
+                Fix {
+                    label: words::continue_with(flash, note.as_deref()),
+                    action: FixAction::Switch {
+                        provider: "google".into(),
+                        model: "gemini-3.8-flash".into(),
+                    },
+                }
+            },
+            Fix {
+                label: words::choose_another_model(),
+                action: FixAction::OpenPicker,
+            },
+        ],
+    };
+    Standing {
+        health,
+        word: words::health_word(health, model),
+        sentence: words::health_sentence(health, Service::Google, model, "4 PM", default),
+        fixes,
+        blocks_send: matches!(health, Health::NoKey | Health::KeyRemoved | Health::CantChat),
+        learned_at: None,
+    }
+}
+
+/// The rail's four conversations, one working and three not, `open` the one open.
+fn health_rows(open: &str) -> Vec<Summary> {
+    [
+        ("c1", "Zero-copy PNG decoding in GPUI", 180, "google", "Google Gemini", "Gemini 3.8 Flash", Health::Works),
+        ("c2", "Explain Windows DWM extended bounds", 5_400, "google", "Google Gemini", "Gemini 2.5 Pro", Health::Retired),
+        ("c3", "SQLite FTS5 prefix query tuning", 100_000, "openai", "OpenAI", "GPT-5.2", Health::KeyRemoved),
+        ("c4", "Draft release notes for FlashRail", 420_000, "google", "Google Gemini", "Gemini 3.8 Flash", Health::DailyLimit),
+    ]
+    .into_iter()
+    .map(|(id, title, age, provider, service, model, health)| Summary {
+        id: id.into(),
+        title: title.into(),
+        replies: 2,
+        age,
+        open: id == open,
+        who: Some(Who {
+            provider_id: provider.into(),
+            provider_name: service.into(),
+            model: model.to_lowercase().replace(' ', "-"),
+            model_name: model.into(),
+            line: model.into(),
+            standing: shot_standing(health, model, false),
+            follows_default: false,
+        }),
+    })
+    .collect()
+}
+
+fn shot_offer(id: &str, name: &str, label: String, cost: Option<f64>, pickable: bool) -> ModelOffer {
+    ModelOffer {
+        id: id.into(),
+        name: name.into(),
+        label,
+        detail: cost.map(words::question).unwrap_or_default(),
+        tone: if pickable { Tone::Neutral } else { Tone::Unavailable },
+        access: Access::FreeOrPaid,
+        chat: true,
+        key_working: true,
+        group: Group::Main,
+        pickable,
+        default: false,
+        rate: None,
+    }
+}
+
+/// What the picker offers two keys; `many` lists enough Google versions to bring the search.
+fn shot_choices(many: bool) -> Choices {
+    let mut flash = shot_offer(
+        "gemini-3.8-flash",
+        "Gemini 3.8 Flash",
+        words::free_or_paid(Some(0.005)),
+        Some(0.005),
+        true,
+    );
+    flash.default = true;
+    let mut google = vec![
+        flash.clone(),
+        shot_offer("gemini-3.8-pro", "Gemini 3.8 Pro", words::paid_only(Some(0.02)), Some(0.02), true),
+        shot_offer("gemini-3.8-flash-lite", "Gemini 3.8 Flash-Lite", words::free_or_paid(Some(0.001)), Some(0.001), true),
+        shot_offer("gemini-2.5-pro", "Gemini 2.5 Pro", words::retired(), None, false),
+    ];
+    if many {
+        for (id, name) in [
+            ("gemini-3.8-flash-preview", "Gemini 3.8 Flash Preview"),
+            ("gemini-3.7-flash", "Gemini 3.7 Flash"),
+            ("gemini-3.7-pro", "Gemini 3.7 Pro"),
+            ("gemini-3.5-flash", "Gemini 3.5 Flash"),
+            ("gemini-3.5-pro", "Gemini 3.5 Pro"),
+            ("gemini-3.0-flash", "Gemini 3.0 Flash"),
+        ] {
+            google.push(shot_offer(id, name, words::free_or_paid(Some(0.004)), Some(0.004), true));
+        }
+    }
+    Choices {
+        recent: vec![Choice {
+            provider_id: "google".into(),
+            offer: flash,
+        }],
+        groups: vec![
+            ChoiceGroup {
+                provider_id: "google".into(),
+                name: Service::Google.name().into(),
+                tail: "x7Qa".into(),
+                status: "Works".into(),
+                offers: google,
+            },
+            ChoiceGroup {
+                provider_id: "openai".into(),
+                name: Service::OpenAi.name().into(),
+                tail: "m2Fd".into(),
+                status: "Works".into(),
+                offers: vec![shot_offer("gpt-5.2", "GPT-5.2", words::paid_only(Some(0.03)), Some(0.03), true)],
+            },
+        ],
+        footer: words::footer_this_chat(),
+        empty: None,
+    }
+}
+
+/// A picker with nothing a key can use now.
+fn shot_empty_choices() -> Choices {
+    Choices {
+        recent: Vec::new(),
+        groups: vec![ChoiceGroup {
+            provider_id: "openai".into(),
+            name: Service::OpenAi.name().into(),
+            tail: "m2Fd".into(),
+            status: "Out of credit".into(),
+            offers: vec![
+                shot_offer("gpt-5.2", "GPT-5.2", words::key_not_working(), None, false),
+                shot_offer("gpt-5.2-mini", "GPT-5.2 mini", words::key_not_working(), None, false),
+            ],
+        }],
+        footer: words::footer_this_chat(),
+        empty: Some(words::nothing_pickable()),
+    }
 }
 
 fn sample_turns() -> Vec<Turn> {

@@ -290,6 +290,7 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
                     ],
                     preferences: None,
                     system_settings: None,
+                    catalog: None,
                 },
                 cx,
             );
@@ -327,6 +328,7 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
                     }))],
                     preferences: None,
                     system_settings: None,
+                    catalog: None,
                 },
                 cx,
             );
@@ -363,6 +365,7 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
                     }))],
                     preferences: None,
                     system_settings: None,
+                    catalog: None,
                 },
                 cx,
             );
@@ -392,6 +395,7 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
                     ],
                     preferences: None,
                     system_settings: None,
+                    catalog: None,
                 },
                 cx,
             );
@@ -428,6 +432,7 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
                     ],
                     preferences: None,
                     system_settings: None,
+                    catalog: None,
                 },
                 cx,
             );

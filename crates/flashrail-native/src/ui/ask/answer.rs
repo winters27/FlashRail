@@ -268,6 +268,8 @@ impl LauncherView {
                     self.status.clear();
                     self.field
                         .update(cx, |field, cx| field.set_value("", window, cx));
+                } else if let Some(words) = view.read(cx).refused().map(str::to_string) {
+                    self.answer_says(&words, cx);
                 } else {
                     let now = self.answer_moment(cx);
                     self.answer_says(why_not(now), cx);

@@ -1,0 +1,633 @@
+//! What stands between the composer and the next answer, said just above it: the health banner of
+//! the open conversation (with none open, of the default for new chats), the banner for a key
+//! typed into the composer with its Add this key check, where the keyboard goes as they come and
+//! go, and the glass cards the chip and the tally show.
+
+use std::time::Duration;
+
+use flashrail_core::ai::catalog::recognize::Screened;
+use flashrail_core::ai::catalog::{words, FixAction, Health, KeyButton, KeyCheck, Standing, Verdict};
+use flashrail_core::launcher::hint;
+use gpui_kit::{
+    anchored, deferred, div, point, prelude::*, px, Anchor, AnyElement, Bounds, ClickEvent,
+    Context, Focusable, FontWeight, KeystrokeEvent, Pixels, Role, SharedString, Window,
+};
+
+use super::AskView;
+use crate::ui::guard::{guard, polled};
+use crate::ui::launcher::{HINT_RADIUS, META_LINE, META_SIZE};
+use crate::ui::theme;
+
+const RADIUS: f32 = 10.0;
+const PAD: f32 = 12.0;
+const GAP: f32 = 10.0;
+const BUTTON_GAP: f32 = 8.0;
+const GLYPH: f32 = 14.0;
+const WORDS_TEXT: f32 = 12.5;
+const WORDS_LINE: f32 = 18.0;
+const BUTTON_HEIGHT: f32 = 26.0;
+const BUTTON_RADIUS: f32 = 6.0;
+const BUTTON_PAD: f32 = 10.0;
+const BUTTON_TEXT: f32 = 11.5;
+const TIP_GAP: f32 = 6.0;
+const TIP_LINE_GAP: f32 = 2.0;
+const TIP_PRIORITY: usize = 40;
+const CHECKING_LONG: Duration = Duration::from_secs(4);
+const VERDICT_HOLDS: Duration = Duration::from_secs(6);
+const ADD_THIS_KEY: &str = "Add this key";
+const EDIT_MESSAGE: &str = "Edit message";
+const CHECKING: &str = "Checking\u{2026}";
+
+/// What a banner button does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Press {
+    Fix(FixAction),
+    AddKey,
+    EditMessage,
+    Key(KeyButton),
+}
+
+/// One banner button: its words, what it does, and whether it can be pressed now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BannerButton {
+    pub label: String,
+    pub press: Press,
+    pub enabled: bool,
+}
+
+/// The banner above the composer: what it says and the buttons under the words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Banner {
+    pub words: String,
+    pub buttons: Vec<BannerButton>,
+}
+
+/// Where Add this key stands.
+pub(super) enum Check {
+    Idle,
+    Checking { long: bool },
+    Done(KeyCheck),
+}
+
+/// A message held back because it holds a key, and the check of that key.
+pub(super) struct Pasted {
+    pub(super) screened: Screened,
+    pub(super) check: Check,
+    pub(super) round: u64,
+}
+
+#[derive(Clone, Copy)]
+enum KeyMode {
+    Add,
+    Replace,
+    Unchecked,
+}
+
+/// What the pointer rests on that shows a glass card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TipOn {
+    Chip,
+    Tally,
+}
+
+impl Pasted {
+    fn banner(&self) -> Banner {
+        let service = self.screened.service;
+        let edit = BannerButton {
+            label: EDIT_MESSAGE.to_string(),
+            press: Press::EditMessage,
+            enabled: true,
+        };
+        let add = |label: &str, enabled: bool| BannerButton {
+            label: label.to_string(),
+            press: Press::AddKey,
+            enabled,
+        };
+        match &self.check {
+            Check::Idle if self.screened.several => Banner {
+                words: self.screened.words.clone(),
+                buttons: vec![edit],
+            },
+            Check::Idle => Banner {
+                words: self.screened.words.clone(),
+                buttons: vec![add(ADD_THIS_KEY, true), edit],
+            },
+            Check::Checking { long } => Banner {
+                words: if *long {
+                    words::checking_long(service)
+                } else {
+                    words::checking(service)
+                },
+                buttons: vec![add(CHECKING, false), edit],
+            },
+            Check::Done(check) if check.saved || check.verdict == Verdict::AlreadyAdded => Banner {
+                words: check.words.clone(),
+                buttons: Vec::new(),
+            },
+            Check::Done(check) => Banner {
+                words: check.words.clone(),
+                buttons: check
+                    .buttons
+                    .iter()
+                    .filter(|button| !matches!(button, KeyButton::OpenChat | KeyButton::ChooseService))
+                    .map(|button| BannerButton {
+                        label: words::key_button(button),
+                        press: Press::Key(button.clone()),
+                        enabled: true,
+                    })
+                    .chain(std::iter::once(edit))
+                    .collect(),
+            },
+        }
+    }
+}
+
+impl AskView {
+    /// The standing the health banner shows: the open conversation's, or the default's when
+    /// none is open or the open one follows the default. Nothing when it works, or in the
+    /// launcher.
+    pub(super) fn banner_standing(&self) -> Option<&Standing> {
+        if self.embedded {
+            return None;
+        }
+        let standing = match self.open_summary().and_then(|summary| summary.who.as_ref()) {
+            Some(who) if !who.follows_default => &who.standing,
+            _ => self.ready.standing.as_ref()?,
+        };
+        (standing.health != Health::Works).then_some(standing)
+    }
+
+    /// The banner above the composer, when one shows: a key held back first, else the health
+    /// banner.
+    pub fn banner(&self) -> Option<Banner> {
+        if self.embedded {
+            return None;
+        }
+        if let Some(pasted) = &self.pasted {
+            return Some(pasted.banner());
+        }
+        let standing = self.banner_standing()?;
+        Some(Banner {
+            words: standing.sentence.clone(),
+            buttons: standing
+                .fixes
+                .iter()
+                .map(|fix| BannerButton {
+                    label: fix.label.clone(),
+                    press: Press::Fix(fix.action.clone()),
+                    enabled: true,
+                })
+                .collect(),
+        })
+    }
+
+    /// Which banner button has the keyboard.
+    pub fn banner_focused(&self, window: &Window) -> Option<usize> {
+        self.banner_focus
+            .iter()
+            .position(|handle| handle.is_focused(window))
+    }
+
+    /// Holds a message that carries a key back: the banner says so and offers to add it.
+    pub(super) fn hold_pasted(&mut self, screened: Screened) {
+        self.key_rounds = self.key_rounds.wrapping_add(1);
+        self.pasted = Some(Pasted {
+            screened,
+            check: Check::Idle,
+            round: self.key_rounds,
+        });
+    }
+
+    /// Presses banner button `at`; the keyboard then goes back to the composer.
+    pub fn press_banner(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(button) = self
+            .banner()
+            .and_then(|banner| banner.buttons.into_iter().nth(at))
+        else {
+            return;
+        };
+        if !button.enabled {
+            return;
+        }
+        let opens_picker = button.press == Press::Fix(FixAction::OpenPicker);
+        match button.press {
+            Press::Fix(action) => self.run_fix(action, window, cx),
+            Press::AddKey | Press::Key(KeyButton::CheckAgain) => {
+                self.check_pasted(KeyMode::Add, window, cx)
+            }
+            Press::Key(KeyButton::Replace) => self.check_pasted(KeyMode::Replace, window, cx),
+            Press::Key(KeyButton::SaveAnyway) => self.check_pasted(KeyMode::Unchecked, window, cx),
+            Press::Key(KeyButton::KeepOld) => {
+                self.pasted = None;
+                self.composer
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            Press::EditMessage => self.pasted = None,
+            Press::Key(KeyButton::ChooseService | KeyButton::OpenChat) => {}
+        }
+        if !opens_picker {
+            self.composer.update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn run_fix(&mut self, action: FixAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            FixAction::Switch { provider, model } => self.fix_to(provider, model, cx),
+            FixAction::SetDefault { provider, model } => {
+                let answer = self.brain.ai_set_default(provider, model);
+                cx.spawn(async move |view, cx| {
+                    polled("ask set default", async move {
+                        let set = answer.await;
+                        let _ = view.update(cx, |view, cx| {
+                            if let Err(why) = set {
+                                view.error = Some(why);
+                                view.error_retryable = false;
+                            }
+                            view.refresh_ready(cx);
+                            view.refresh_conversations(cx);
+                            cx.notify();
+                        });
+                    })
+                    .await
+                })
+                .detach();
+            }
+            FixAction::OpenPicker => {
+                if self.picker.is_none() {
+                    self.toggle_picker(false, window, cx);
+                }
+            }
+            FixAction::OpenSettings { section } => self.brain.open_settings(Some(section)),
+            FixAction::OpenUrl { url } => {
+                let answer = self.brain.open_url(url);
+                cx.spawn(async move |view, cx| {
+                    polled("ask banner link", async move {
+                        if let Err(why) = answer.await {
+                            let _ = view.update(cx, |view, cx| {
+                                view.error = Some(why);
+                                view.error_retryable = false;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .await
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn check_pasted(&mut self, mode: KeyMode, window: &mut Window, cx: &mut Context<Self>) {
+        let ready = self
+            .pasted
+            .as_ref()
+            .is_some_and(|pasted| !matches!(pasted.check, Check::Checking { .. }));
+        if !ready {
+            return;
+        }
+        self.key_rounds = self.key_rounds.wrapping_add(1);
+        let round = self.key_rounds;
+        let Some(pasted) = self.pasted.as_mut() else {
+            return;
+        };
+        pasted.check = Check::Checking { long: false };
+        pasted.round = round;
+        let key = pasted.screened.key.clone();
+        let service = Some(pasted.screened.service);
+        let answer = match mode {
+            KeyMode::Add => self.brain.ai_add_key(key, service, false),
+            KeyMode::Replace => self.brain.ai_add_key(key, service, true),
+            KeyMode::Unchecked => self.brain.ai_add_key_unchecked(key, service),
+        };
+        cx.spawn(async move |view, cx| {
+            polled("ask key check is slow", async move {
+                cx.background_executor().timer(CHECKING_LONG).await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Some(pasted) = view.pasted.as_mut().filter(|pasted| pasted.round == round) {
+                        if let Check::Checking { long } = &mut pasted.check {
+                            *long = true;
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+        cx.spawn_in(window, async move |view, cx| {
+            polled("ask key check", async move {
+                let check = answer.await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.key_checked(round, check, window, cx)
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn key_checked(&mut self, round: u64, check: KeyCheck, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pasted) = self.pasted.as_mut().filter(|pasted| pasted.round == round) else {
+            return;
+        };
+        if check.verdict == Verdict::Superseded {
+            pasted.check = Check::Idle;
+            cx.notify();
+            return;
+        }
+        let taken = check.saved || check.verdict == Verdict::AlreadyAdded;
+        pasted.check = Check::Done(check);
+        if taken {
+            self.composer
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.refresh_ready(cx);
+            cx.spawn(async move |view, cx| {
+                polled("ask key verdict", async move {
+                    cx.background_executor().timer(VERDICT_HOLDS).await;
+                    let _ = view.update(cx, |view, cx| {
+                        if view.pasted.as_ref().is_some_and(|pasted| pasted.round == round) {
+                            view.pasted = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .await
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// A printable key pressed on a banner button is typed into the composer, which takes the
+    /// keyboard; Space and Enter stay the button's.
+    pub(super) fn typed_on_banner(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mods = &event.keystroke.modifiers;
+        if mods.control || mods.alt || mods.platform {
+            return false;
+        }
+        let Some(text) = event.keystroke.key_char.clone() else {
+            return false;
+        };
+        if text.is_empty() || text == " " || text.chars().any(char::is_control) {
+            return false;
+        }
+        if self.banner_focused(window).is_none() {
+            return false;
+        }
+        self.composer.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.insert(text, window, cx);
+        });
+        cx.notify();
+        true
+    }
+
+    /// Where the keyboard goes as banners come and go: the first button when a conversation was
+    /// opened through Fix, or when a banner that blocks sending arrives with the composer empty;
+    /// the composer when the button it was on is gone.
+    pub(super) fn settle_focus(
+        &mut self,
+        banner: Option<&Banner>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = self.composer.read(cx).focus_handle(cx);
+        let buttons = banner.map_or(0, |banner| banner.buttons.len());
+        while self.banner_focus.len() < buttons {
+            self.banner_focus.push(cx.focus_handle());
+        }
+        let lost = self
+            .banner_focused(window)
+            .is_some_and(|at| at >= buttons);
+        if std::mem::take(&mut self.focus_composer_soon) || lost {
+            let composer = composer.clone();
+            window.defer(cx, move |window, cx| window.focus(&composer, cx));
+        }
+
+        let open = self.conversation_id();
+        let standing = self.banner_standing();
+        let cause = banner.map(|_| {
+            (
+                open.clone(),
+                self.pasted.is_some(),
+                standing.map(|standing| standing.health),
+            )
+        });
+        let arrived = cause.is_some() && cause != self.banner_cause;
+        let empty = self.composer.read(cx).value().trim().is_empty();
+        let blocking = arrived
+            && self.pasted.is_none()
+            && empty
+            && standing.is_some_and(|standing| standing.blocks_send);
+        let fixing = self.fix_focus.is_some() && self.fix_focus == open;
+        if fixing {
+            self.fix_focus = None;
+        }
+        self.banner_cause = cause;
+        if (fixing || blocking) && self.picker.is_none() {
+            let first = banner.and_then(|banner| banner.buttons.iter().position(|button| button.enabled));
+            if let Some(handle) = first.and_then(|at| self.banner_focus.get(at)).cloned() {
+                window.defer(cx, move |window, cx| window.focus(&handle, cx));
+            }
+        }
+    }
+
+    /// The banner: the warning glyph, its words, and its buttons, each reachable by the
+    /// keyboard in order.
+    pub(super) fn render_banner(
+        &self,
+        banner: &Banner,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.tokens;
+        let colours = theme::colours_of(&self.look);
+        let glyph = crate::ui::extension::icon::render_phosphor_mark(
+            "warning",
+            GLYPH,
+            t.text_secondary,
+            t.light,
+            &mut self.icons.borrow_mut(),
+        );
+        let mut row = div().flex().flex_wrap().gap(px(BUTTON_GAP));
+        for (at, button) in banner.buttons.iter().enumerate() {
+            let handle = self.banner_focus.get(at).cloned();
+            let focused = handle.as_ref().is_some_and(|handle| handle.is_focused(window));
+            let enabled = button.enabled;
+            let key = SharedString::from(format!("ask-banner-btn-{at}"));
+            let hovered = enabled && self.is_hovered(&key);
+            let mut element = div()
+                .id(("ask-banner-btn", at))
+                .debug_selector(move || format!("ask-banner-btn-{at}"))
+                .role(Role::Button)
+                .aria_label(button.label.clone())
+                .h(px(BUTTON_HEIGHT))
+                .px(px(BUTTON_PAD))
+                .flex_none()
+                .rounded(px(BUTTON_RADIUS))
+                .bg(if hovered {
+                    theme::fill_3(t.light)
+                } else {
+                    theme::fill_2(t.light)
+                })
+                .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                    guard("ask banner button hover", || view.set_hovered(key.clone(), *over, cx))
+                }))
+                .flex()
+                .items_center()
+                .text_size(px(BUTTON_TEXT))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if enabled { t.text_primary } else { t.text_muted })
+                .border_1()
+                .border_color(if focused {
+                    colours.card.focus
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .child(button.label.clone());
+            if let Some(handle) = &handle {
+                element = element.track_focus(handle).tab_index(at as isize);
+            }
+            if enabled {
+                element = element
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                        guard("ask banner button", || view.press_banner(at, window, cx))
+                    }));
+            }
+            row = row.child(element);
+        }
+        div()
+            .id("ask-banner")
+            .debug_selector(|| "ask-banner".to_string())
+            .w_full()
+            .p(px(PAD))
+            .rounded(px(RADIUS))
+            .bg(theme::fill_1(t.light))
+            .border_1()
+            .border_color(theme::hairline(t.light))
+            .flex()
+            .items_start()
+            .gap(px(GAP))
+            .children(glyph)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(BUTTON_GAP))
+                    .child(
+                        div()
+                            .debug_selector(|| "ask-banner-words".to_string())
+                            .text_size(px(WORDS_TEXT))
+                            .line_height(px(WORDS_LINE))
+                            .text_color(t.text_primary)
+                            .child(banner.words.clone()),
+                    )
+                    .when(!banner.buttons.is_empty(), |words| words.child(row)),
+            )
+            .into_any_element()
+    }
+
+    /// The pointer came onto something with a glass card, or left it: once it rests there for
+    /// the launcher's tooltip rest, the card shows; leaving hides it.
+    pub(super) fn tip_hovered(&mut self, on: TipOn, over: bool, cx: &mut Context<Self>) {
+        if !over {
+            if self.tip.is_some_and(|(at, _, _)| at == on) {
+                self.tip = None;
+                cx.notify();
+            }
+            return;
+        }
+        self.tip_rests = self.tip_rests.wrapping_add(1);
+        let rest = self.tip_rests;
+        self.tip = Some((on, rest, false));
+        cx.spawn(async move |view, cx| {
+            polled("ask card rest", async move {
+                cx.background_executor().timer(hint::REST).await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Some((_, at, shown)) = view.tip.as_mut() {
+                        if *at == rest {
+                            *shown = true;
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    /// The glass card goes, and a rest still running shows nothing.
+    pub(super) fn hide_tip(&mut self, cx: &mut Context<Self>) {
+        if self.tip.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether the card on `on` shows.
+    pub(super) fn tip_shown(&self, on: TipOn) -> bool {
+        self.tip.is_some_and(|(at, _, shown)| at == on && shown)
+    }
+
+    /// A glass card of `lines` on the launcher's tooltip glass, over `opener`, its `right` edge
+    /// or its left lined up with the opener's.
+    pub(super) fn glass_card(
+        &self,
+        lines: Vec<String>,
+        selector: &'static str,
+        opener: Bounds<Pixels>,
+        right: bool,
+    ) -> AnyElement {
+        let colours = theme::colours_of(&self.look);
+        let glaze = colours.glaze;
+        let depth = lines.len() as f32 * META_LINE + 2.0 * hint::INSET_Y;
+        let wraps = lines.len() > 1;
+        let card = crate::ui::glaze::face(glaze.card, HINT_RADIUS, div())
+            .debug_selector(move || selector.to_string())
+            .relative()
+            .max_w(px(hint::MAX_WIDTH))
+            .when(wraps, |card| card.w(px(hint::MAX_WIDTH)))
+            .whitespace_normal()
+            .px(px(hint::INSET_X))
+            .py(px(hint::INSET_Y))
+            .rounded(px(HINT_RADIUS))
+            .shadow(crate::ui::launcher::popover_shadow(&colours))
+            .text_size(px(META_SIZE))
+            .line_height(px(META_LINE))
+            .text_color(colours.text)
+            .child(glaze.menu_rim(HINT_RADIUS, depth))
+            .child(glaze.menu_spec(HINT_RADIUS, hint::MAX_WIDTH))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap(px(TIP_LINE_GAP))
+                    .children(lines.into_iter().map(|line| div().child(line))),
+            );
+        let corner = if right {
+            (Anchor::BottomRight, Anchor::TopRight)
+        } else {
+            (Anchor::BottomLeft, Anchor::TopLeft)
+        };
+        deferred(
+            anchored()
+                .anchor(corner.0)
+                .attach(opener, corner.1)
+                .offset(point(px(0.0), px(-TIP_GAP)))
+                .snap_to_window()
+                .child(card),
+        )
+        .with_priority(TIP_PRIORITY)
+        .into_any_element()
+    }
+}

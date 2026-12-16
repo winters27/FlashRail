@@ -57,6 +57,7 @@ fn finish(view: &Entity<AskView>, vcx: &mut VisualTestContext) {
                     ],
                     preferences: None,
                     system_settings: None,
+                    catalog: None,
                 },
                 cx,
             )
@@ -91,19 +92,24 @@ fn the_composer_says_what_it_takes_and_what_enter_or_esc_will_do(cx: &mut TestAp
     assert!(vcx.debug_bounds("ask-send-btn").is_some());
     assert!(vcx.debug_bounds("ask-tally").is_some());
     view.read_with(vcx, |v, _| {
-        assert_eq!(v.tally(), ["1.2k tok", "$0.0031", "72 tok/s"]);
+        assert_eq!(v.tally(), ["Under 1¢", "1.2k tokens"]);
     });
 }
 
-/// The chip names the model that answers and opens where it is chosen.
+/// The chip names the model that answers and opens the model picker, where it is chosen.
 #[gpui::test]
 fn the_chip_names_who_answers_and_opens_its_settings(cx: &mut TestAppContext) {
-    let (_view, vcx, fake) = open(cx);
+    let (view, vcx, fake) = open(cx);
     drawn(vcx);
     let chip = vcx.debug_bounds("ask-whom-chip").expect("the chip is drawn");
     vcx.simulate_click(chip.center(), gpui::Modifiers::none());
     vcx.run_until_parked();
-    assert!(fake.calls().contains(&AskCall::OpenSettings(Some("ai".into()))));
+    assert!(view.read_with(vcx, |v, _| v.picker_open()), "the chip opens the picker");
+    assert!(fake.calls().contains(&AskCall::Choices(None)));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::OpenSettings(_))));
 }
 
 /// What the paperclip picks is read by the brain and carried as a chip that can be dropped.
