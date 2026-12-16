@@ -92,7 +92,7 @@ pub const KEY_PLUS_GAP: f32 = 4.0;
 /// The side padding a keycap with round ends has over a squared one.
 pub const ROUND_CAP_ROOM: f32 = 2.0;
 /// The room after the rule between two of the foot's hints, over [`foot::CAPSULE_GAP`].
-const SPLIT_AFTER: f32 = 4.0;
+pub const SPLIT_AFTER: f32 = 4.0;
 /// How far above the search row's line the upper light's grain fades out.
 pub const GRAIN_FADE: f32 = 16.0;
 /// How long the summon's light takes to rise, in milliseconds (SECTION-CE 5.3).
@@ -567,6 +567,8 @@ pub enum LauncherMode {
     LayoutPicker(crate::ui::wave4c::LayoutPickerState),
     Selection(crate::ui::wave4c::SelectionState),
     FolderBrowse(Box<crate::ui::folder_browse::FolderBrowseState>),
+    /// A question asked with Tab, answered in place under the field.
+    Answer(crate::ui::ask::answer::AnswerState),
 }
 
 pub struct LauncherView {
@@ -739,7 +741,7 @@ pub struct LauncherView {
     /// to full, the fringe from twice its strength, over [`RISE_MS`].
     light_since: Option<std::time::Instant>,
     /// The key hints Spectral's footer drew last, in order: each one's id and its words.
-    hints_drawn: Vec<(&'static str, String)>,
+    pub(crate) hints_drawn: Vec<(&'static str, String)>,
     /// The 120 ms state changes; the row the pointer last moved over and the footer control
     /// under it; whether the pointer is over the list, whatever the last input was, and the row
     /// under it as this frame draws it; and each row's fill as drawn.
@@ -1092,6 +1094,10 @@ impl LauncherView {
                             LauncherMode::LayoutPicker(_) => view.layout_picker_query_changed(cx),
                             LauncherMode::Selection(_) => view.selection_query_changed(cx),
                             LauncherMode::FolderBrowse(_) => view.folder_browse_query_changed(cx),
+                            LauncherMode::Answer(_) => {
+                                view.status.clear();
+                                cx.notify();
+                            }
                         }
                     }
                 })
@@ -1963,6 +1969,9 @@ impl LauncherView {
         if matches!(&self.mode, LauncherMode::Extension(_)) {
             self.extension_leave(true, window, cx);
         }
+        if let Some(view) = self.answer_view().cloned() {
+            view.update(cx, |view, cx| view.will_close(window, cx));
+        }
     }
 
     /// Steps back one screen when the user clicks the top-left `<- Subview` pill: matches
@@ -1970,6 +1979,15 @@ impl LauncherView {
     pub(crate) fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(&self.mode, LauncherMode::Extension(_)) {
             self.extension_step_back(window, cx);
+            return;
+        }
+        if matches!(&self.mode, LauncherMode::Answer(_)) {
+            let now = self.answer_moment(cx);
+            let back = match crate::ui::ask::answer::escape_does(now) {
+                crate::ui::ask::answer::Offer::Clear => crate::ui::ask::answer::Offer::Back,
+                offer => offer,
+            };
+            self.answer_run(back, window, cx);
             return;
         }
         if let LauncherMode::Store(s) = &mut self.mode {
@@ -2239,6 +2257,10 @@ impl LauncherView {
             }
             LauncherMode::FolderBrowse(_) => {
                 self.folder_browse_reload(None, cx);
+            }
+            LauncherMode::Answer(state) => {
+                let view = state.view.clone();
+                view.update(cx, |view, cx| view.set_shown(true, cx));
             }
             _ => {}
         }
@@ -2628,6 +2650,10 @@ impl LauncherView {
                     state.stash_images();
                     state.flush_stale_images(window, cx);
                     self.brain.forget_file_previews();
+                }
+                LauncherMode::Answer(state) => {
+                    let view = state.view.clone();
+                    view.update(cx, |view, cx| view.set_shown(false, cx));
                 }
                 LauncherMode::Root
                 | LauncherMode::Emoji(_)
@@ -3753,7 +3779,10 @@ impl LauncherView {
         cx: &mut Context<Self>,
     ) {
         self.look = look;
-        self.face = face;
+        self.face = face.clone();
+        if let Some(view) = self.answer_view().cloned() {
+            view.update(cx, |view, cx| view.set_look(look, face, cx));
+        }
         cx.notify();
     }
 
@@ -4421,8 +4450,8 @@ impl LauncherView {
 
     /// Tab: a path typed is finished, set in the field only if the field still holds what was
     /// sent (reading a folder takes a moment, and an older answer would undo later typing);
-    /// anything else is asked of the model: why nobody can answer goes on the status line, and
-    /// an answer would open the AI chat, which the native launcher does not draw yet.
+    /// anything else is asked of the model and answered in place, or why nobody can answer goes
+    /// on the status line.
     fn tab_pressed(&mut self, cx: &mut Context<Self>) {
         match keys::tab_does(&self.query(cx)) {
             // Nothing typed: opens AI Chat when ready, or AI settings while nobody is set up.
@@ -4487,13 +4516,10 @@ impl LauncherView {
                                     view.status = said;
                                     cx.notify();
                                 }
-                                None => {
-                                    view.field
-                                        .update(cx, |f, cx| f.set_value("", window, cx));
-                                    view.brain.open_ask(
-                                        flashrail_core::commands::ai::AskOpen::Ask(typed),
-                                    );
+                                None if matches!(view.mode, LauncherMode::Root) => {
+                                    view.open_answer(typed, window, cx)
                                 }
+                                None => {}
                             },
                         });
                     })
@@ -6094,6 +6120,7 @@ impl LauncherView {
             LauncherMode::LayoutPicker(_) => return self.layout_picker_key(&input, window, cx),
             LauncherMode::Selection(_) => return self.selection_key(&input, window, cx),
             LauncherMode::FolderBrowse(_) => return self.folder_browse_key(&input, window, cx),
+            LauncherMode::Answer(_) => return self.answer_key(&input, window, cx),
             LauncherMode::Root => {}
         }
         // The keyboard on the bar's favorites: the arrows walk them, Enter opens, Escape goes
@@ -8510,6 +8537,7 @@ impl LauncherView {
             LauncherMode::LayoutPicker(_) => Some("Layout"),
             LauncherMode::Selection(_) => Some("Selection"),
             LauncherMode::FolderBrowse(_) => Some("Folders"),
+            LauncherMode::Answer(_) => Some(crate::ui::ask::answer::CRUMB),
         };
         let subview_header_right: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -8527,7 +8555,8 @@ impl LauncherView {
             | LauncherMode::ScriptOutput(_)
             | LauncherMode::MoveDestination(_)
             | LauncherMode::LayoutPicker(_)
-            | LauncherMode::Selection(_) => None,
+            | LauncherMode::Selection(_)
+            | LauncherMode::Answer(_) => None,
         };
         let subview_body: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -8548,6 +8577,7 @@ impl LauncherView {
             LauncherMode::LayoutPicker(_) => Some(self.render_layout_picker(colours, cx)),
             LauncherMode::Selection(_) => Some(self.render_selection(colours, cx)),
             LauncherMode::FolderBrowse(_) => Some(self.draw_folder_browse_body(viewport, window, cx)),
+            LauncherMode::Answer(_) => Some(self.render_answer_body()),
         };
         let subview_chin: Option<AnyElement> = match &self.mode {
             LauncherMode::Root => None,
@@ -8557,6 +8587,7 @@ impl LauncherView {
             LauncherMode::KeySheet(_) => Some(self.render_key_sheet_chin(&colours, cx)),
             LauncherMode::Extension(_) => Some(self.render_extension_chin(&colours, cx)),
             LauncherMode::FolderBrowse(_) => Some(self.draw_folder_browse_chin(cx)),
+            LauncherMode::Answer(_) => Some(self.render_answer_chin(cx)),
             LauncherMode::ListSubview(_)
             | LauncherMode::NamingWorkspace(_)
             | LauncherMode::Widgets(_)
@@ -9012,7 +9043,7 @@ impl LauncherView {
     /// One of Spectral's key hints in the footer (D274): the key's quiet cap, then what it does
     /// now in `ink` at `weight`; lit like a footer control while the pointer is over it, and
     /// pressed with the mouse when it has a `pressed`.
-    fn hint_element(
+    pub(crate) fn hint_element(
         &mut self,
         id: &'static str,
         keys: Vec<String>,
@@ -9059,6 +9090,50 @@ impl LauncherView {
             })),
             None => element,
         }
+    }
+
+    /// A key a view's foot offers, as the theme's own foot draws one: in Spectral the quiet cap
+    /// then its words ([`Self::hint_element`]); elsewhere the words then a raised cap a key, as
+    /// the root's foot has them. Lit under the pointer, and pressed with the mouse.
+    pub(crate) fn foot_hint(
+        &mut self,
+        id: &'static str,
+        keys: Vec<String>,
+        words: SharedString,
+        (ink, weight): (Hsla, FontWeight),
+        pressed: fn(&mut LauncherView, &mut Window, &mut Context<LauncherView>),
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        if self.colours.spectral.is_some() {
+            return self.hint_element(id, keys, words, (ink, weight), Some(pressed), cx);
+        }
+        let colours = self.colours;
+        self.hints_drawn.push((id, words.to_string()));
+        let (fill, lit) = self.lit(id, false, cx);
+        let on = self.pointer_over(id);
+        let element = div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .flex_none()
+            .h(px(CAPSULE_CONTROL_HEIGHT))
+            .pl(px(CONTROL_INSET))
+            .pr(px((CAPSULE_CONTROL_HEIGHT - CAP_HEIGHT) / 2.0))
+            .flex()
+            .items_center()
+            .gap(px(CHIN_INSET))
+            .rounded(px(CAPSULE_CONTROL_RADIUS))
+            .bg(fill)
+            .font_weight(weight)
+            .text_color(if on { lit } else { ink })
+            .child(div().whitespace_nowrap().child(words))
+            .children(
+                keys.into_iter()
+                    .map(|key| keycap_on(key, colours, CapSeat::Foot)),
+            );
+        self.pointed_at(id, element, cx)
+            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                guard("a press on the footer", || pressed(view, window, cx))
+            }))
     }
 
     /// Spectral's foot (SECTION-CE 4.6): in the left capsule the menu button, then the status line

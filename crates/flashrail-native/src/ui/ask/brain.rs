@@ -5,13 +5,16 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use flashrail_core::ai::approval::Asking;
 use flashrail_core::ai::chat::{Spent, Summary, Turn};
 use flashrail_core::ai::openai::Attached;
+use flashrail_core::bus::Bus;
 use flashrail_core::commands::ai::Ready;
 use flashrail_core::core::Core;
+
+use crate::ui::ask::events::AskEvents;
 
 pub type Answer<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
@@ -39,6 +42,9 @@ pub trait AskBrain: Send + Sync + 'static {
     fn ai_attach(&self, path: String) -> Answer<Result<Attached, String>>;
     fn open_settings(&self, section: Option<String>);
     fn open_url(&self, url: String) -> Answer<Result<(), String>>;
+    /// The AI stream and approval cards from now on, for a view that hears them itself (the
+    /// launcher's answer); `None` where there is no stream to hear.
+    fn subscribe(&self) -> Option<Arc<AskEvents>>;
 }
 
 /// Real implementation backed by `&'static Core`.
@@ -201,6 +207,10 @@ impl AskBrain for CoreAskBrain {
                 .unwrap_or_else(|| Err(STOPPING.to_string()))
         })
     }
+
+    fn subscribe(&self) -> Option<Arc<AskEvents>> {
+        Some(AskEvents::subscribe(&self.0.bus))
+    }
 }
 
 /// Recorded call observed by [`FakeAskBrain`] in unit/view tests.
@@ -227,6 +237,8 @@ pub struct FakeAskBrain {
     pub outstanding: Mutex<Option<Asking>>,
     pub open_url_result: Mutex<Result<(), String>>,
     pub calls: Mutex<Vec<AskCall>>,
+    /// Where a case publishes the AI stream a subscribed view hears, as the core's bus does.
+    pub bus: Bus,
 }
 
 impl Default for FakeAskBrain {
@@ -247,6 +259,7 @@ impl Default for FakeAskBrain {
             outstanding: Mutex::new(None),
             open_url_result: Mutex::new(Ok(())),
             calls: Mutex::new(Vec::new()),
+            bus: Bus::new(),
         }
     }
 }
@@ -383,5 +396,9 @@ impl AskBrain for FakeAskBrain {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
         Box::pin(std::future::ready(res))
+    }
+
+    fn subscribe(&self) -> Option<Arc<AskEvents>> {
+        Some(AskEvents::subscribe(&self.bus))
     }
 }

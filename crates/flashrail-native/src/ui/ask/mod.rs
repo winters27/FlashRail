@@ -8,6 +8,7 @@
 //! timelines, streaming-safe Markdown + code-block Copy buttons, a 700 ms
 //! settle-guarded docked Approval Card, and a multiline Composer dock.
 
+pub mod answer;
 pub mod brain;
 pub mod events;
 pub mod markdown;
@@ -56,6 +57,18 @@ const READING_MAX_WIDTH: f32 = 720.0;
 const APPROVAL_SETTLE: Duration = Duration::from_millis(700);
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1400);
 const NEAR_BOTTOM_SLOP_PX: f32 = 48.0;
+/// The gap between one turn and the next: the window's reading column, and the launcher's
+/// tighter body.
+const TURN_GAP: f32 = 18.0;
+const EMBEDDED_TURN_GAP: f32 = 14.0;
+/// The launcher's answer: its sides at the search row's inset, so the question and the answer
+/// line up under the field; its top and foot room inside the body.
+const EMBEDDED_TOP: f32 = 14.0;
+const EMBEDDED_FOOT: f32 = 6.0;
+/// The room above the card or the trouble line docked under the launcher's answer, and under
+/// it: with the foot's own margin over its capsules, as much as the answer's sides.
+const EMBEDDED_DOCK_TOP: f32 = 6.0;
+const EMBEDDED_DOCK_FOOT: f32 = 8.0;
 
 /// The openers an empty chat offers, as Sill's: `(question, what it reaches, Phosphor mark)`.
 /// Each needs a different tool, so between them they say what the model can read on this
@@ -483,6 +496,48 @@ enum QueuedAction {
     Forget(String),
 }
 
+/// The AI stream an embedded view hears itself, and the task that hands it over. Dropping it
+/// unsubscribes from the bus at once.
+struct Feed {
+    events: Arc<AskEvents>,
+    _bridge: gpui_kit::Task<()>,
+}
+
+impl Feed {
+    /// Hands everything `events` hears to the view, in order, until the view is gone or the
+    /// feed is dropped.
+    fn bridge(events: Arc<AskEvents>, cx: &mut Context<AskView>) -> Feed {
+        let heard = events.clone();
+        let bridge = cx.spawn(async move |view, cx| {
+            polled("the launcher's answer feed", async move {
+                while heard.changed().await {
+                    let changes = heard.take();
+                    if changes.is_empty() {
+                        continue;
+                    }
+                    if view
+                        .update(cx, |view, cx| view.apply_changes(changes, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .await
+        });
+        Feed {
+            events,
+            _bridge: bridge,
+        }
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.events.unsubscribe();
+    }
+}
+
 /// Standalone native GPUI AI Chat & Conversations view.
 pub struct AskView {
     brain: Arc<dyn AskBrain>,
@@ -546,6 +601,11 @@ pub struct AskView {
 
     closed: bool,
     on_closed: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Drawn inside the launcher as its answer: the transcript alone, hearing the stream itself.
+    embedded: bool,
+    /// The launcher holding an embedded view is on screen; its orb stays still while hidden.
+    shown: bool,
+    feed: Option<Feed>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -658,9 +718,33 @@ impl AskView {
             scale: f32::from(window.scale_factor()),
             closed: false,
             on_closed: None,
+            embedded: false,
+            shown: true,
+            feed: None,
             _subscriptions: vec![filter_sub, composer_sub, activation_sub],
         };
         view.load_initial(cx);
+        view
+    }
+
+    /// The transcript alone, for the launcher's answer: no titlebar, sidebar or composer, its
+    /// questions handed over by [`Self::ask`] and [`Self::follow_up`]. It hears the AI stream
+    /// itself for as long as it exists.
+    pub fn embedded(
+        brain: Arc<dyn AskBrain>,
+        look: Look,
+        face: Typeface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let events = brain.subscribe();
+        let mut view = Self::new(brain, look, face, true, window, cx);
+        view.embedded = true;
+        view.sidebar_open = false;
+        if let Some(events) = events {
+            view.events = Some(events.clone());
+            view.feed = Some(Feed::bridge(events, cx));
+        }
         view
     }
 
@@ -692,15 +776,16 @@ impl AskView {
 
     /// How the orb moves now: a turn in flight churns, an empty chat drifts while its window is
     /// in front, and anything else holds one still picture. Still for somebody who asked for
-    /// less motion or fewer effects.
+    /// less motion or fewer effects, and in a launcher put away.
     pub fn orb_motion(&self) -> orb::Motion {
         let calm = self.reduce_motion
             || self.look.effects == flashrail_core::preferences::Effects::Reduced;
-        if calm || self.closed {
+        if calm || self.closed || !self.shown {
             orb::Motion::Still
         } else if self.streaming {
             orb::Motion::Live
-        } else if self.turns.is_empty() && self.ready.ready && self.window_active {
+        } else if self.turns.is_empty() && self.ready.ready && self.window_active && !self.embedded
+        {
             orb::Motion::Drift
         } else {
             orb::Motion::Still
@@ -817,16 +902,96 @@ impl AskView {
         cx.notify();
     }
 
-    /// Idempotent close teardown: refuses any pending approval card and notifies the shell.
-    pub fn will_close(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    /// Idempotent close teardown: refuses any pending approval card and notifies the shell. The
+    /// launcher's answer refuses only the card it shows, stops hearing the stream at once and
+    /// lets go of its orb; a turn still arriving finishes into the conversation's history.
+    pub fn will_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closed {
             return;
         }
         self.closed = true;
-        self.brain.ai_refuse_pending();
+        if !self.embedded || self.asking.is_some() {
+            self.brain.ai_refuse_pending();
+        }
+        if self.embedded {
+            self.feed = None;
+            let mut face = self.orb.borrow_mut();
+            face.forget();
+            for image in face.stale() {
+                cx.drop_image(image, Some(window));
+            }
+        }
         if let Some(cb) = self.on_closed.take() {
             cb();
         }
+    }
+
+    /// The launcher holding this view was put away (`false`) or summoned again (`true`): the
+    /// orb holds still while it is away, and a card still up counts its settle again from the
+    /// summon, so an Enter meant for something else never allows it.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.shown = shown;
+        if shown && self.asking.is_some() {
+            self.set_asking(self.asking.clone(), cx);
+        }
+        cx.notify();
+    }
+
+    /// Asks `question` as the first of a new conversation.
+    pub fn ask(&mut self, question: String, cx: &mut Context<Self>) {
+        self.start_new_and_ask(question, Vec::new(), cx);
+        self.transcript_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Asks `question` next in this conversation. Refused (`false`) while an answer is still
+    /// arriving, or with nothing but spaces to ask.
+    pub fn follow_up(&mut self, question: &str, cx: &mut Context<Self>) -> bool {
+        let question = question.trim();
+        if self.streaming || self.in_flight_turn || question.is_empty() {
+            return false;
+        }
+        self.send_question(question.to_string(), Vec::new(), cx);
+        true
+    }
+
+    /// Stops the answer arriving: what has arrived is kept. `false` with nothing arriving.
+    pub fn stop(&mut self) -> bool {
+        if self.streaming {
+            self.brain.ai_stop();
+        }
+        self.streaming
+    }
+
+    /// Answers the card up: allowed only once it has settled.
+    pub fn decide(&mut self, allowed: bool, cx: &mut Context<Self>) {
+        self.decide_approval(allowed, cx);
+    }
+
+    /// The words of the last answer, when there is one with any.
+    pub fn answer_text(&self) -> Option<String> {
+        self.turns
+            .iter()
+            .rev()
+            .find(|turn| turn.role == "assistant" && !turn.text.trim().is_empty())
+            .map(|turn| turn.text.clone())
+    }
+
+    /// The conversation this view's turns belong to, once the core has named it.
+    pub fn conversation_id(&self) -> Option<String> {
+        self.conversations
+            .iter()
+            .find(|summary| summary.open)
+            .map(|summary| summary.id.clone())
+    }
+
+    /// Scrolls the transcript `delta` logical pixels down (up when negative).
+    pub fn scroll_by(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let now = (-f32::from(self.transcript_scroll.offset().y)).max(0.0);
+        let most = f32::from(self.transcript_scroll.max_offset().y).max(0.0);
+        let next = (now + delta).clamp(0.0, most);
+        self.transcript_scroll.set_offset(point(px(0.0), px(-next)));
+        cx.notify();
     }
 
     /// Applies an [`AskOpen`] routing intent when opening or refocusing the window.
@@ -1390,9 +1555,19 @@ impl AskView {
         let attachments = std::mem::take(&mut self.attachments);
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));
+        self.send_question(trimmed, attachments, cx);
+    }
 
+    /// Asks `question` with `attachments`: the first of a new conversation when nothing is said
+    /// yet, else the next of this one.
+    fn send_question(
+        &mut self,
+        question: String,
+        attachments: Vec<Attached>,
+        cx: &mut Context<Self>,
+    ) {
         if self.turns.is_empty() {
-            self.start_new_and_ask(trimmed, attachments, cx);
+            self.start_new_and_ask(question, attachments, cx);
         } else {
             self.load_gen = self.load_gen.wrapping_add(1);
             let gen = self.load_gen;
@@ -1400,13 +1575,13 @@ impl AskView {
             self.streaming_parts.clear();
             self.turns.push(Turn {
                 role: "user".into(),
-                text: trimmed.clone(),
+                text: question.clone(),
                 attachments: attachments.clone(),
                 parts: Vec::new(),
             });
-            self.last_prompt = Some((trimmed.clone(), attachments.clone()));
+            self.last_prompt = Some((question.clone(), attachments.clone()));
             self.clear_stale_stream();
-            self.launch_follow_up(trimmed, attachments, gen, cx);
+            self.launch_follow_up(question, attachments, gen, cx);
         }
         self.transcript_scroll.scroll_to_bottom();
         cx.notify();
@@ -1683,8 +1858,7 @@ impl AskView {
 
         // Escape stops streaming or cancels armed delete.
         if key == "escape" && !composing {
-            if self.streaming {
-                self.brain.ai_stop();
+            if self.stop() {
                 return true;
             }
             if self.armed_delete.is_some() {
@@ -3364,30 +3538,38 @@ impl AskView {
 
 impl Render for AskView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.scale = f32::from(window.scale_factor());
-        self.window_active = window.is_window_active();
-        let stale = self.orb.borrow_mut().stale();
-        for image in stale {
-            cx.drop_image(image, Some(window));
-        }
-        self.orb_shown.set(false);
-        let drawn = self.render_window(window, cx);
-        if !self.orb_shown.get() {
-            self.orb.borrow_mut().forget();
-        }
-        self.keep_orb_moving(cx);
-        drawn
+        guard("ask frame", || {
+            self.scale = f32::from(window.scale_factor());
+            self.window_active = window.is_window_active();
+            let stale = self.orb.borrow_mut().stale();
+            for image in stale {
+                cx.drop_image(image, Some(window));
+            }
+            self.orb_shown.set(false);
+            let drawn = self.render_window(window, cx);
+            if !self.orb_shown.get() {
+                self.orb.borrow_mut().forget();
+            }
+            self.keep_orb_moving(cx);
+            drawn
+        })
     }
 }
 
 impl AskView {
-    fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The AI Chat window, or the launcher's answer: the same transcript, cards and trouble
+    /// line, with the window's titlebar, sidebar and composer only in the window.
+    fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         guard("ask render", || {
             let t = self.tokens;
-            let show_hero = self.turns.is_empty() && !self.streaming;
-            let titlebar = self.render_titlebar(window, cx);
-            let sidebar = self.sidebar_open.then(|| self.render_sidebar(cx));
-            let composer = self.render_composer(window, cx);
+            let show_hero = self.turns.is_empty() && !self.streaming && !self.embedded;
+            let chrome = (!self.embedded).then(|| {
+                (
+                    self.render_titlebar(window, cx),
+                    self.sidebar_open.then(|| self.render_sidebar(cx)),
+                    self.render_composer(window, cx),
+                )
+            });
 
             let mut transcript_items: Vec<AnyElement> = Vec::new();
             if show_hero {
@@ -3456,6 +3638,7 @@ impl AskView {
                         let copy_key = format!("turn:{turn_idx}");
                         let copied = self.is_copied(&copy_key);
                         let turn_text = turn.text.clone();
+                        let turn_actions = !self.embedded;
 
                         transcript_items.push(
                             div()
@@ -3475,7 +3658,7 @@ impl AskView {
                                     })
                                 }))
                                 .children(rendered_parts)
-                                .child(
+                                .when(turn_actions, |this| this.child(
                                     div()
                                         .h(px(24.0))
                                         .flex()
@@ -3537,7 +3720,7 @@ impl AskView {
                                                     .child("Again"),
                                             )
                                         }),
-                                )
+                                ))
                                 .into_any_element(),
                         );
                     }
@@ -3700,6 +3883,9 @@ impl AskView {
                 );
             }
 
+            let Some((titlebar, sidebar, composer)) = chrome else {
+                return self.embedded_layout(transcript_items, docked_items);
+            };
             div()
                 .size_full()
                 .bg(t.window_bg)
@@ -3745,7 +3931,7 @@ impl AskView {
                                                 })
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(18.0))
+                                                .gap(px(TURN_GAP))
                                                 .children(transcript_items),
                                         ),
                                 )
@@ -3773,6 +3959,61 @@ impl AskView {
                                 .child(composer),
                         ),
                 )
+                .into_any_element()
         })
+    }
+
+    /// The launcher's answer: the transcript scrolling inside the launcher's body, its sides at
+    /// the search row's inset, and a card or the trouble line docked under it.
+    fn embedded_layout(&self, transcript: Vec<AnyElement>, docked: Vec<AnyElement>) -> AnyElement {
+        let inset = crate::ui::launcher::SEARCH_INSET;
+        div()
+            .id("ask-embedded")
+            .debug_selector(|| "ask-embedded".to_string())
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .font_family(self.face.family.clone())
+            .font_features(self.face.features.clone())
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("ask-embedded-transcript")
+                    .debug_selector(|| "ask-embedded-transcript".to_string())
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.transcript_scroll)
+                    .px(px(inset))
+                    .pt(px(EMBEDDED_TOP))
+                    .pb(px(EMBEDDED_FOOT))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(EMBEDDED_TURN_GAP))
+                            .children(transcript),
+                    ),
+            )
+            .when(!docked.is_empty(), |column| {
+                column.child(
+                    div()
+                        .id("ask-embedded-dock")
+                        .debug_selector(|| "ask-embedded-dock".to_string())
+                        .flex_none()
+                        .w_full()
+                        .px(px(inset))
+                        .pt(px(EMBEDDED_DOCK_TOP))
+                        .pb(px(EMBEDDED_DOCK_FOOT))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .children(docked),
+                )
+            })
+            .into_any_element()
     }
 }
