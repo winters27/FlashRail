@@ -7127,29 +7127,18 @@ pub fn popover_shadow(colours: &RowColours) -> Vec<BoxShadow> {
 }
 
 /// Resolves the icon drawn for `row` in the launcher list and favorites bar.
-/// Modern Windows Settings (`ms-settings:*`) and Windows Security (`windowsdefender:*`) wear
-/// their native Windows 11 icons (`SystemSettings.exe`, `SecurityHealthSystray.exe`); legacy
-/// Control Panel applets (`*.cpl`, `*.dll`) and letter-only settings use FlashRail's clean
-/// monochrome gear tile instead of low-res Win7 bitmaps (R1).
+/// Modern Windows Settings (`ms-settings:*`), Windows Security (`windowsdefender:*`), and
+/// Control Panel applets (`*.cpl`, `*.dll`) wear their real Windows icons from
+/// `settings_catalog`; only settings rows that lack an icon file (`Icon::Letter`) fall back
+/// to FlashRail's monochrome gear tile.
 fn row_icon(row: &Row) -> Icon {
     match row.id.as_str() {
         "flashrail:store" => return Icon::Tile("storefront".to_string()),
         "flashrail:settings" => return Icon::Tile("sliders-horizontal".to_string()),
         _ => {}
     }
-    if row.mode == "setting" {
-        let target = row.target.trim();
-        let native_windows_setting = target
-            .get(..12)
-            .is_some_and(|p| p.eq_ignore_ascii_case("ms-settings:"))
-            || target
-                .get(..16)
-                .is_some_and(|p| p.eq_ignore_ascii_case("windowsdefender:"));
-        if (!native_windows_setting && matches!(row.icon, Icon::File { .. } | Icon::Letter(..)))
-            || matches!(row.icon, Icon::Letter(..))
-        {
-            return Icon::Tile("general".to_string());
-        }
+    if row.mode == "setting" && matches!(row.icon, Icon::Letter(..)) {
+        return Icon::Tile("general".to_string());
     }
     row.icon.clone()
 }
