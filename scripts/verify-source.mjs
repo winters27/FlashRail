@@ -317,7 +317,13 @@ function pin(path, report = fail) {
  * The two native crates' floors sit under their counts when the frozen-read
  * scan began walking them (9 and 20 files).
  */
-const WALK_FLOOR = { [CORE_SRC]: 200, [CORE_CRATE]: 240, [NATIVE_CRATE]: 7, [SUPERVISOR_CRATE]: 16 };
+const WALK_FLOOR = {
+  [CORE_SRC]: 200,
+  [CORE_CRATE]: 240,
+  [NATIVE_CRATE]: 7,
+  [`${NATIVE_CRATE}/src/ui/ask`]: 10,
+  [SUPERVISOR_CRATE]: 16,
+};
 
 function walked(root, floor = WALK_FLOOR[root], report = fail) {
   const files = existsSync(root) ? [...sources(root)] : [];
@@ -5967,7 +5973,14 @@ if (tracked.status !== 0) {
   const TOKEN_ONLY = [
     pin(`${NATIVE_CRATE}/src/ui/ask/picker.rs`),
     pin(`${NATIVE_CRATE}/src/ui/ask/standing.rs`),
+    pin(`${NATIVE_CRATE}/src/ui/ask/chip.rs`),
+    pin(`${NATIVE_CRATE}/src/ui/ask/actions.rs`),
+    pin(`${NATIVE_CRATE}/src/ui/ask/edit.rs`),
+    pin(`${NATIVE_CRATE}/src/ui/ask/row_menu.rs`),
+    pin(`${NATIVE_CRATE}/src/ui/ask/answer.rs`),
+    pin(`${NATIVE_CRATE}/src/ui/settings/text_area.rs`),
     pin(`${NATIVE_CRATE}/src/ui/settings/panels/ai_keys.rs`),
+    pin(`${NATIVE_CRATE}/src/ui/settings/panels/ai.rs`),
   ];
   const INLINE = /\btext_size\(\s*px\(\s*[\d.]|\brounded\(\s*px\(\s*[\d.]|\brgba?\(\s*0x|\bhsla\(/g;
   const tokenProblems = (text) => {
@@ -5994,6 +6007,32 @@ if (tracked.status !== 0) {
   for (const path of TOKEN_ONLY) {
     if (!existsSync(path)) continue;
     for (const [line, what] of tokenProblems(readFileSync(path, "utf8"))) fail(path, line, what);
+  }
+}
+
+/*
+ * AI Chat routes every key owner through `handle_keystroke` by `contains_focused` (R-B28): no
+ * `capture_key_down` anywhere under `ui/ask/`.
+ */
+{
+  const askDir = `${NATIVE_CRATE}/src/ui/ask`;
+  const captureProblems = (text) => {
+    const body = text.replace(/\r\n/g, "\n").replace(/\/\/[^\n]*/g, "");
+    return [...body.matchAll(/\bcapture_key_down\b/g)].map((m) => [
+      lineOf(body, m.index),
+      "uses `capture_key_down` in `ui/ask/`; route key owners in `handle_keystroke` by `contains_focused` (R-B28)",
+    ]);
+  };
+  if (
+    captureProblems("div().capture_key_down(|_, _, _| {})").length !== 1 ||
+    captureProblems("// capture_key_down\ndiv().on_key_down(|_, _, _| {})").length !== 0
+  ) {
+    fail("scripts/verify-source.mjs", null, "the Ask `capture_key_down` rule miscounts (self-test)");
+  }
+  for (const file of walked(askDir)) {
+    const path = file.split(sep).join("/");
+    if (extname(path) !== ".rs") continue;
+    for (const [line, what] of captureProblems(readFileSync(file, "utf8"))) fail(path, line, what);
   }
 }
 
@@ -6147,7 +6186,7 @@ if (tracked.status !== 0) {
  * went.
  */
 {
-  const PINS_EXPECTED = 53;
+  const PINS_EXPECTED = 60;
   const RETIRED = [
     "the renderer-exemption rule (`suspend` asks `may_suspend`): the renderer timer it guarded " +
       "left sleep.rs with the webview, and whatever draws the dictation panel keeps it painted",
