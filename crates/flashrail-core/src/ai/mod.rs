@@ -18,6 +18,7 @@ pub mod chat;
 pub mod claude_code;
 pub mod files;
 pub mod ledger;
+pub mod machine;
 pub mod mcp;
 pub mod oneshot;
 pub mod openai;
