@@ -249,6 +249,8 @@ Function ${UN}ClearPrograms
   Call ${UN}ClearFile
   StrCpy $R0 "$INSTDIR\flashrail-app.exe"
   Call ${UN}ClearFile
+  StrCpy $R0 "$INSTDIR\flashrail-dictation.exe"
+  Call ${UN}ClearFile
   StrCpy $R0 "$INSTDIR\vcruntime140.dll"
   Call ${UN}ClearFile
   StrCpy $R0 "$INSTDIR\vcruntime140_1.dll"

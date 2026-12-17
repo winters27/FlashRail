@@ -357,9 +357,10 @@ function linked(args) {
     u.mode === "build" &&
     u.target.kind.includes("bin") &&
     ((packageOf(u.pkg_id).startsWith("flashrail-native ") && u.target.name === "flashrail-app") ||
-      (packageOf(u.pkg_id).startsWith("flashrail-supervisor ") && u.target.name === "flashrail"));
+      (packageOf(u.pkg_id).startsWith("flashrail-supervisor ") && u.target.name === "flashrail") ||
+      (packageOf(u.pkg_id).startsWith("flashrail-dictation ") && u.target.name === "flashrail-dictation"));
   const queue = units.map((u, at) => [u, at]).filter(([u]) => shipped(u)).map(([, at]) => at);
-  if (queue.length !== 2) fail("the unit graph", `holds ${queue.length} shipped programs, wanted flashrail-app and flashrail`);
+  if (queue.length !== 3) fail("the unit graph", `holds ${queue.length} shipped programs, wanted flashrail-app, flashrail and flashrail-dictation`);
   const reached = new Set();
   while (queue.length) {
     const at = queue.pop();
@@ -476,9 +477,11 @@ const exes = [...seen.values()];
 
 const app = exes.find((e) => e.pkg === "flashrail-native" && e.kind === "bin" && !e.test);
 const supervisor = exes.find((e) => e.pkg === "flashrail-supervisor" && e.kind === "bin" && e.name === "flashrail" && !e.test);
+const dictation = exes.find((e) => e.pkg === "flashrail-dictation" && e.kind === "bin" && e.name === "flashrail-dictation" && !e.test);
 const nativeExes = exes.filter((e) => e.pkg === "flashrail-native");
 if (!app) fail("flashrail-native", "cargo reported no app binary");
 if (!supervisor) fail("flashrail-supervisor", "cargo reported no supervisor binary named flashrail");
+if (!dictation) fail("flashrail-dictation", "cargo reported no dictation worker binary named flashrail-dictation");
 if (!nativeExes.some((e) => e.test)) fail("flashrail-native", "cargo reported no test executable");
 const coreTests = exes.filter((e) => e.pkg === "flashrail-core" && e.test && e.kind === "test");
 if (coreTests.length === 0) fail("flashrail-core", "cargo reported no tests/ executable");
@@ -503,6 +506,25 @@ for (const e of exes) {
     }
   }
 }
+function checkNoLocalDllImports(exe, pe) {
+  // The loader takes a DLL from the program's own folder before System32's. A build puts files
+  // there (ort's link to its DirectML), and a link a process cannot follow stops the program
+  // before any of it runs, so no DLL it needs at its start may share a name with one.
+  const names = [...new Set(imports(pe).names)];
+  const folder = dirname(exe);
+  const beside = names.filter((dll) => {
+    try {
+      lstatSync(join(folder, dll));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (names.length === 0) fail(exe, "no imports read at all");
+  else if (beside.length) {
+    fail(exe, `imports ${beside.join(", ")} at load time, and a file of that name is beside it, which the loader would take before System32's (load it on first use, as crates/flashrail-dictation/build.rs does for DirectML)`);
+  } else ok(`${exe}: no import at load time is a file of its own folder`);
+}
 if (app) {
   const pe = readPe(readFileSync(app.exe));
   checkVersion(app.exe, resources(pe), "Flashrail");
@@ -512,23 +534,14 @@ if (app) {
     if (problem) fail(app.exe, `${problem}, the tray's mark (crates/flashrail-native/res/icons/${file})`);
     else ok(`${app.exe}: tray mark ${id} is ${file}, every size`);
   }
-  // The loader takes a DLL from the program's own folder before System32's. A build puts files
-  // there (ort's link to its DirectML), and a link a process cannot follow stops the app before
-  // any of it runs, so no DLL the app needs at its start may share a name with one.
-  const names = [...new Set(imports(pe).names)];
-  const folder = dirname(app.exe);
-  const beside = names.filter((dll) => {
-    try {
-      lstatSync(join(folder, dll));
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  if (names.length === 0) fail(app.exe, "no imports read at all");
-  else if (beside.length) {
-    fail(app.exe, `imports ${beside.join(", ")} at load time, and a file of that name is beside it, which the loader would take before System32's (load it on first use, as crates/flashrail-native/build.rs does for DirectML)`);
-  } else ok(`${app.exe}: no import at load time is a file of its own folder`);
+  checkNoLocalDllImports(app.exe, pe);
+}
+if (dictation) {
+  const pe = readPe(readFileSync(dictation.exe));
+  const res = resources(pe);
+  checkVersion(dictation.exe, res, "FlashRail Dictation");
+  checkManifest(dictation.exe, res, flashrailManifest);
+  checkNoLocalDllImports(dictation.exe, pe);
 }
 if (supervisor) {
   const pe = readPe(readFileSync(supervisor.exe));

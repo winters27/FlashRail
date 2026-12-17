@@ -1,15 +1,17 @@
 {
-  "roots": ["flashrail-core", "flashrail-index", "flashrail-match", "flashrail-native", "flashrail-supervisor"],
+  "roots": ["flashrail-core", "flashrail-dictation", "flashrail-index", "flashrail-match", "flashrail-native", "flashrail-supervisor"],
   "minimums": {
-    "flashrail-core": 279,
+    "flashrail-core": 200,
+    "flashrail-dictation": 50,
     "flashrail-index": 19,
     "flashrail-match": 17,
-    "flashrail-native": 502,
+    "flashrail-native": 420,
     "flashrail-supervisor": 33
   },
   "pending": {},
   "alsoForbidden": {
-    "flashrail-core": ["gpui", "gpui-*"],
+    "flashrail-core": ["gpui", "gpui-*", "ort", "ort-*", "transcribe-rs"],
+    "flashrail-dictation": ["gpui", "gpui-*", "tokio", "tokio-*"],
     "flashrail-index": ["gpui", "gpui-*", "tokio", "tokio-*"],
     "flashrail-match": ["gpui", "gpui-*", "tokio", "tokio-*", "flashrail-index"]
   },

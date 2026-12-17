@@ -25,7 +25,7 @@ function Assert([bool]$Holds, [string]$What) {
 }
 
 function Running {
-  @(Get-Process flashrail, flashrail-app -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$folder\*" })
+  @(Get-Process flashrail, flashrail-app, flashrail-dictation -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$folder\*" })
 }
 
 function Wait-Until([scriptblock]$Happens, [int]$Seconds = 60) {
@@ -44,7 +44,7 @@ function Install([string]$Name) {
   $null = $setup.Handle
   Assert $setup.WaitForExit(300000) 'setup ended by itself'
   Assert ($setup.ExitCode -eq 0) "setup ended well ($([math]::Round($clock.Elapsed.TotalSeconds, 1)) s)"
-  foreach ($file in 'flashrail.exe', 'flashrail-app.exe', 'vcruntime140.dll', 'msvcp140.dll', 'node\node.exe', 'host\host.js', 'uninstall.exe', 'NOTICE') {
+  foreach ($file in 'flashrail.exe', 'flashrail-app.exe', 'flashrail-dictation.exe', 'vcruntime140.dll', 'msvcp140.dll', 'node\node.exe', 'host\host.js', 'uninstall.exe', 'NOTICE') {
     if (-not (Test-Path (Join-Path $folder $file))) { throw "FAILED: $file was not installed" }
   }
   Assert (Test-Path $shortcut) 'it is in the Start menu'

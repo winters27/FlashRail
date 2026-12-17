@@ -156,7 +156,7 @@ export function oldLayout(files) {
  * nothing but a warning, and a member feature that enables a dependency makes
  * `cargo test --workspace` and a narrower run build different graphs.
  */
-export const MEMBERS = ["crates/flashrail-core", "crates/flashrail-index", "crates/flashrail-match", "crates/flashrail-native", "crates/flashrail-supervisor"];
+export const MEMBERS = ["crates/flashrail-core", "crates/flashrail-dictation", "crates/flashrail-index", "crates/flashrail-match", "crates/flashrail-native", "crates/flashrail-supervisor"];
 
 export function manifests({ rootToml, members, cargoConfig }) {
   const found = [];
@@ -335,6 +335,7 @@ export function packageFlag(files) {
  */
 export const NATIVE_MIN_FILES = {
   "crates/flashrail-core/src": 1,
+  "crates/flashrail-dictation/src": 1,
   "crates/flashrail-native/src": 1,
   "crates/flashrail-supervisor/src": 1,
 };

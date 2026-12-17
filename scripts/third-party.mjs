@@ -45,7 +45,7 @@ const OUT = join(root, "resources", "THIRD-PARTY.txt");
 const APACHE_OUT = join(root, "resources", "LICENSE-APACHE-2.0.txt");
 const APACHE_FROM = join(root, "vendor", "gpui-pre", "LICENSE-APACHE");
 const NOTICE = join(root, "resources", "NOTICE");
-const ROOTS = ["flashrail-native", "flashrail-supervisor"];
+const ROOTS = ["flashrail-native", "flashrail-supervisor", "flashrail-dictation"];
 
 /** SPDX identifiers a shipped crate may be under (any one side of an OR, every side of an AND). */
 const ALLOWED = new Set([

@@ -5373,6 +5373,7 @@ if (tracked.status !== 0) {
     "Read QR code hotkey",
     "Scrolling capture hotkey",
     "Spending",
+    "Keep model warm",
   ];
 
   // Each indexed title neither drawn nor listed, and each listed title the index lacks or the

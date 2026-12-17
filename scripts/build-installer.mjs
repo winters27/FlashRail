@@ -174,6 +174,7 @@ function main() {
   const carried = [
     [join(exes, "flashrail.exe"), "flashrail.exe"],
     [join(exes, "flashrail-app.exe"), "flashrail-app.exe"],
+    [join(exes, "flashrail-dictation.exe"), "flashrail-dictation.exe"],
     ...RUNTIME.map((name) => [join(runtime, name), name]),
     [join(root, "host/dist/host.js"), "host/host.js"],
     [join(root, "host/dist/package.json"), "host/package.json"],
