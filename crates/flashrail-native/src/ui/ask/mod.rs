@@ -3371,7 +3371,7 @@ impl AskView {
         let maximized = window.is_maximized();
         let who = self
             .ready_loaded
-            .then(|| div().flex_none().pl(px(8.0)).pr(px(8.0)).child(self.render_who(cx)));
+            .then(|| div().flex_none().pl(px(8.0)).pr(px(8.0)).child(self.render_who(window, cx)));
 
         let cap_btn = |id: &'static str,
                        area: WindowControlArea,
@@ -3586,8 +3586,16 @@ impl AskView {
     /// Who answers, in the bar: the pip (the warning glyph when it does not work), the
     /// provider's mark, the model and where the answer comes from, on the glass every control
     /// that opens something is cut from. Pressing it opens the model picker under it.
-    fn render_who(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_who(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         const KEY: &str = "ask-who";
+        const TITLE_RESERVE: f32 = 340.0;
+        const WHO_MIN_CAP: f32 = 160.0;
+        let viewport_w = f32::from(window.viewport_size().width);
+        let who_cap = if viewport_w > 0.0 {
+            WHO_MAX.min((viewport_w - TITLE_RESERVE).max(WHO_MIN_CAP))
+        } else {
+            WHO_MAX
+        };
         let t = self.tokens;
         let colours = theme::colours_of(&self.look);
         let glass = colours.glaze;
@@ -3629,8 +3637,8 @@ impl AskView {
                     div()
                         .min_w_0()
                         .flex()
-                        .items_baseline()
-                        .gap(px(4.0))
+                        .items_center()
+                        .gap(px(5.0))
                         .child(
                             div()
                                 .debug_selector(|| "ask-who-model".to_string())
@@ -3644,6 +3652,7 @@ impl AskView {
                                 .child(
                                     div()
                                         .flex_none()
+                                        .px(px(1.0))
                                         .text_size(px(MICRO_TEXT))
                                         .text_color(t.text_muted)
                                         .child("\u{b7}"),
@@ -3686,7 +3695,7 @@ impl AskView {
         .debug_selector(|| KEY.to_string())
         .relative()
         .h(px(WHO_HEIGHT))
-        .max_w(px(WHO_MAX))
+        .max_w(px(who_cap))
         .px(px(12.0))
         .rounded(px(WHO_HEIGHT))
         .flex()
@@ -3699,7 +3708,7 @@ impl AskView {
         })
         .when(self.window_active, |chip| {
             chip.child(glass.control_rim(WHO_HEIGHT, lit))
-                .child(glass.control_spec(WHO_HEIGHT, WHO_MAX, lit))
+                .child(glass.control_spec(WHO_HEIGHT, who_cap, lit))
         })
         .role(Role::Button)
         .aria_label(words::chip_tooltip())
@@ -4179,55 +4188,56 @@ impl AskView {
                                             .into_any_element()
                                     })
                                     .when(renaming.is_none(), |title_row| {
-                                        title_row.child(self.render_more_slot(
-                                            &row.id,
-                                            &row.title,
-                                            row.replies,
-                                            hovered,
-                                            cx,
-                                        ))
+                                        title_row
+                                            .child(self.render_more_slot(
+                                                &row.id,
+                                                &row.title,
+                                                row.replies,
+                                                hovered,
+                                                cx,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .id(bin_key.clone())
+                                                    .debug_selector({
+                                                        let selector = format!("ask-del-{}", row.id);
+                                                        move || selector.clone()
+                                                    })
+                                                    .w(px(BIN_WIDTH))
+                                                    .h(px(20.0))
+                                                    .flex_none()
+                                                    .rounded(px(RAIL_RADIUS))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .opacity(if hovered || armed {
+                                                        1.0
+                                                    } else if menu_here {
+                                                        0.65
+                                                    } else {
+                                                        0.0
+                                                    })
+                                                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                                                        guard("ask bin hover", || {
+                                                            view.set_hovered(bin_key.clone(), *over, cx);
+                                                        })
+                                                    }))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                                                            guard("ask bin press", || {
+                                                                cx.stop_propagation();
+                                                                view.press_bin(bin_id.clone(), cx);
+                                                            })
+                                                        }),
+                                                    )
+                                                    .children(bin),
+                                            )
                                     }),
                             )
                             .children(second),
                     ),
-            )
-            .child(
-                div()
-                    .id(bin_key.clone())
-                    .debug_selector({
-                        let selector = format!("ask-del-{}", row.id);
-                        move || selector.clone()
-                    })
-                    .w(px(BIN_WIDTH))
-                    .h_full()
-                    .flex_none()
-                    .rounded(px(RAIL_RADIUS))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .opacity(if hovered || armed {
-                        1.0
-                    } else if menu_here {
-                        0.65
-                    } else {
-                        0.0
-                    })
-                    .on_hover(cx.listener(move |view, over: &bool, _, cx| {
-                        guard("ask bin hover", || {
-                            view.set_hovered(bin_key.clone(), *over, cx);
-                        })
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                            guard("ask bin press", || {
-                                cx.stop_propagation();
-                                view.press_bin(bin_id.clone(), cx);
-                            })
-                        }),
-                    )
-                    .children(bin),
             )
             .into_any_element()
     }

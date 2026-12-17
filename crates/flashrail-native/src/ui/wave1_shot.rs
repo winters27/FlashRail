@@ -1752,12 +1752,27 @@ impl TwoKeys {
                 })
             })
             .collect();
+        let effort = self.providers.first().and_then(|provider| {
+            let facts = self.facts.get(&provider.id);
+            let offers = self.offers_of(provider);
+            let access = offers
+                .iter()
+                .find(|offer| offer.id == "gemini-3.8-flash")
+                .map(|offer| &offer.access);
+            flashrail_core::ai::catalog::effort::band_for(
+                provider,
+                "gemini-3.8-flash",
+                provider.effort,
+                facts,
+                access,
+            )
+        });
         Choices {
             recent,
             groups,
             footer: words::footer_this_chat(),
             empty: None,
-            effort: None,
+            effort,
         }
     }
 
