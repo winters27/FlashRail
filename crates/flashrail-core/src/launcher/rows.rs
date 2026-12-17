@@ -472,6 +472,8 @@ pub fn kind<'a>(mode: &str, extension_title: &'a str) -> &'a str {
         "file" | "file-setup" => match extension_title {
             "Folder" | "Folders" => "Folder",
             "Path" => "Path",
+            "Drive" => "Drive",
+            "USB Drive" => "USB Drive",
             _ => "File",
         },
         "folder" => "Folder",

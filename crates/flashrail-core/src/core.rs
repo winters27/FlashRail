@@ -126,6 +126,8 @@ pub struct Core {
     pub searching: crate::state::Searching,
     /// The Recent folder's shortcuts, read at most once every few seconds.
     pub fresh_traces: crate::state::Fresh<Arc<Vec<crate::files::Trace>>>,
+    /// Mounted fixed and removable drives (HDD, SSD, USB), read at most once every few seconds.
+    pub fresh_drives: crate::state::Fresh<Arc<Vec<crate::registry::CommandRecord>>>,
     /// Windows' time zone table, read the first time a city is asked about.
     pub fresh_zones: crate::state::Fresh<Arc<Vec<crate::zones::Zone>>>,
     /// The installed fonts, read the first time `font` is typed.
@@ -433,6 +435,7 @@ impl Core {
             emoji: crate::emoji::Emoji::default(),
             searching: crate::state::Searching::default(),
             fresh_traces: crate::state::Fresh::new(crate::files::RECENT_FRESH_FOR),
+            fresh_drives: crate::state::Fresh::new(crate::files::RECENT_FRESH_FOR),
             fresh_zones: crate::state::Fresh::new(crate::zones::FRESH_FOR),
             fresh_fonts: crate::state::Fresh::new(crate::fonts::FRESH_FOR),
             forecast: crate::weather::Forecast::default(),

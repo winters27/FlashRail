@@ -766,7 +766,10 @@ pub fn first_named(rows: &[Row], typed: &str) -> Option<String> {
 pub const DEMOTED_ADDRESS_GROUP: &str = "Website";
 
 fn is_file_row(row: &Row) -> bool {
-    (row.id.starts_with("file:") && row.id != "file:typed")
+    if row.id.starts_with("drive:") || row.id == "file:typed" {
+        return false;
+    }
+    row.id.starts_with("file:")
         || row.id == "flashrail:file-search"
         || row.mode == "file"
         || row.mode == "file-setup"
@@ -861,6 +864,8 @@ fn is_direct_main_match(row: &Row, q_lower: &str) -> bool {
         || row.answer
         || row.learned
         || row.mode == "conversation"
+        || row.id.starts_with("drive:")
+        || row.id == "file:typed"
         || (row.id == "url:typed" && row.group == TYPED_ADDRESS)
         || (row.id == "flashrail:settings"
             && q_lower.len() >= 4
@@ -911,6 +916,7 @@ fn is_direct_main_match(row: &Row, q_lower: &str) -> bool {
 /// Idempotent across repeated calls as async sources finish in any order.
 pub fn order_typed_for(mut rows: Vec<Row>, typed: &str) -> Vec<Row> {
     let q_lower = typed.trim().to_lowercase();
+    let path_query = is_path(typed);
 
     // Pick up to `MAX_PROMOTED_EXACT_FILES` exact file/folder matches (prioritizing exact
     // full name over exact stem, folders over files, and shallower paths over deeply nested ones).
@@ -960,6 +966,9 @@ pub fn order_typed_for(mut rows: Vec<Row>, typed: &str) -> Vec<Row> {
                 } else if row.group == crate::commands::search::RESULTS {
                     row.group = "Files".to_string();
                 }
+                if path_query && !row.demoted {
+                    return (2, MAX_PROMOTED_EXACT_FILES + idx, row);
+                }
             }
             let tier = if row.id == "url:typed" {
                 if row.group == TYPED_ADDRESS {
@@ -969,7 +978,9 @@ pub fn order_typed_for(mut rows: Vec<Row>, typed: &str) -> Vec<Row> {
                 } else {
                     4
                 }
-            } else if row.id == "file:typed" || is_fallback(&row) || row.mode == "websearch" {
+            } else if row.id == "file:typed" {
+                0
+            } else if is_fallback(&row) || row.mode == "websearch" {
                 4
             } else if is_file_row(&row) {
                 5
@@ -2643,6 +2654,66 @@ mod tests {
         assert_eq!(
             tab_row("t", "Inbox", "Edge", None, None, "w").subtitle,
             "Edge"
+        );
+    }
+
+    #[test]
+    fn typed_drive_paths_path_files_and_mounted_drives_outrank_web_search() {
+        let drive_row = row(&SearchResult {
+            id: r"drive:P:\".into(),
+            extension: "drive".into(),
+            extension_title: "USB Drive".into(),
+            title: "pCloud Drive (P:)".into(),
+            subtitle: r"P:\".into(),
+            mode: "file".into(),
+            entrypoint: r"P:\".into(),
+            icon: Some(r"P:\".into()),
+            panel: None,
+            toggle: None,
+            matched: vec![0, 1, 2, 3],
+            alias: None,
+            heading: Some("Results".into()),
+            strong: true,
+            learned: false,
+        });
+        let web_usb = fallbacks("pcloud", &defaults(), None);
+        let mut drive_mix = web_usb.clone();
+        drive_mix.push(drive_row.clone());
+        let ordered_drive =
+            crate::launcher::list::in_display_order(order_typed_for(drive_mix, "pcloud"));
+        assert_eq!(ordered_drive[0].id, r"drive:P:\");
+        assert_eq!(ordered_drive[0].kind, "USB Drive");
+        assert!(
+            ordered_drive
+                .iter()
+                .position(|r| r.id == r"drive:P:\")
+                .unwrap()
+                < ordered_drive
+                    .iter()
+                    .position(|r| r.id == web_usb[0].id)
+                    .unwrap()
+        );
+
+        let path_offers = offers(r"E:\Photos", None, &defaults(), None);
+        let path_file = file_row(&FileHit {
+            path: r"E:\Photos\vacation.jpg".into(),
+            name: "vacation.jpg".into(),
+            is_dir: false,
+            snippet: None,
+            demoted: false,
+        });
+        let mut path_mix = Vec::new();
+        path_mix.push(path_file.clone());
+        path_mix.extend(path_offers);
+        let ordered_path =
+            crate::launcher::list::in_display_order(order_typed_for(path_mix, r"E:\Photos"));
+        let ids: Vec<&str> = ordered_path.iter().map(|r| r.id.as_str()).collect();
+        let pos = |id: &str| ids.iter().position(|one| *one == id).unwrap();
+        let first_web = ordered_path.iter().position(is_fallback).unwrap();
+        assert_eq!(ids[0], "file:typed", "typed path must be row 0: {ids:?}");
+        assert!(
+            pos(&path_file.id) < first_web,
+            "files inside a typed drive/USB path must outrank Web Search: {ids:?}"
         );
     }
 }

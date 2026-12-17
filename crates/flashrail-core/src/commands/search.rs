@@ -135,6 +135,13 @@ pub async fn search_commands(
         windowing::recent_records(core)
     };
 
+    let drives = if query.trim().is_empty() {
+        std::sync::Arc::new(Vec::new())
+    } else {
+        core.fresh_drives
+            .get(|| std::sync::Arc::new(drive_records(&crate::catalog::drives(&[]))))
+    };
+
     // Exclude commands whose view is not drawn natively yet so root search never
     // promises dead-end placeholders like Clipboard History or AI Chat (R1 C1).
     let live_index = index
@@ -144,7 +151,10 @@ pub async fn search_commands(
     // Chained, not collected: both sides are borrowed and nothing is copied. The root's own
     // order (SECTION-CS-SORT): every other caller keeps `search_excluding`'s.
     let mut results = registry::search_root(
-        live_index.chain(offered.iter()).chain(windows.iter()),
+        live_index
+            .chain(offered.iter())
+            .chain(windows.iter())
+            .chain(drives.iter()),
         &query,
         &ranking.frecency,
         &index.aliases,
@@ -2225,6 +2235,81 @@ pub async fn turn_the_index_on(core: &'static crate::core::Core) -> Result<Strin
     Ok("Reading your files. This happens once.".to_string())
 }
 
+/// Searchable launcher records for currently mounted fixed (HDD/SSD) and removable (USB/SD)
+/// drives so typing a drive letter, volume label, or storage term (`usb`, `ssd`, `hdd`) offers
+/// the mount directory in `Results` above Web Search. Network shares are excluded so offline
+/// mounts never stall search.
+pub(crate) fn drive_records(drives: &[crate::catalog::Drive]) -> Vec<registry::CommandRecord> {
+    let mut out = Vec::new();
+    for drive in drives {
+        if !matches!(
+            drive.kind,
+            crate::catalog::Kind::Fixed | crate::catalog::Kind::Removable
+        ) {
+            continue;
+        }
+        let root = drive.root.trim();
+        let Some(letter) = root
+            .chars()
+            .next()
+            .filter(|c| c.is_ascii_alphabetic())
+            .map(|c| c.to_ascii_uppercase())
+        else {
+            continue;
+        };
+        let label = drive.label.trim();
+        let removable = drive.kind == crate::catalog::Kind::Removable;
+        let extension_title = if removable { "USB Drive" } else { "Drive" };
+        let title = if !label.is_empty() {
+            format!("{label} ({letter}:)")
+        } else if removable {
+            format!("USB Drive ({letter}:)")
+        } else {
+            format!("Local Disk ({letter}:)")
+        };
+        let mut keywords = vec![
+            format!("{letter}:"),
+            root.to_string(),
+            "drive".to_string(),
+            "disk".to_string(),
+            "volume".to_string(),
+            "storage".to_string(),
+        ];
+        if removable {
+            keywords.extend([
+                "usb".to_string(),
+                "removable".to_string(),
+                "flash".to_string(),
+                "mount".to_string(),
+            ]);
+        } else {
+            keywords.extend(["hdd".to_string(), "ssd".to_string(), "local".to_string()]);
+        }
+        if !label.is_empty() {
+            keywords.push(label.to_string());
+        }
+        out.push(registry::CommandRecord {
+            id: format!("drive:{root}"),
+            extension: "drive".to_string(),
+            extension_title: extension_title.to_string(),
+            command: root.to_string(),
+            title,
+            subtitle: root.to_string(),
+            description: String::new(),
+            mode: "file".to_string(),
+            entrypoint: root.to_string(),
+            keywords,
+            icon: Some(root.to_string()),
+            toggle: None,
+            panel: None,
+            preferences: serde_json::Value::Null,
+            manifest: None,
+            tuning: Box::from(""),
+        });
+    }
+    out
+}
+
 /// Every mounted drive, and whether FlashRail is indexing it.
 ///
 /// Under whole-machine indexing (D196/D308), fixed drives are indexed by default whenever
@@ -3198,5 +3283,47 @@ mod tests {
                 "{id} was dropped by the merge"
             );
         }
+    }
+
+    #[test]
+    fn drive_records_expose_fixed_and_usb_mounts_and_skip_network() {
+        let records = super::drive_records(&[
+            crate::catalog::Drive {
+                root: r"C:\".into(),
+                label: String::new(),
+                kind: crate::catalog::Kind::Fixed,
+                indexed: true,
+            },
+            crate::catalog::Drive {
+                root: r"D:\".into(),
+                label: "Games SSD".into(),
+                kind: crate::catalog::Kind::Fixed,
+                indexed: true,
+            },
+            crate::catalog::Drive {
+                root: r"P:\".into(),
+                label: "pCloud Drive".into(),
+                kind: crate::catalog::Kind::Removable,
+                indexed: false,
+            },
+            crate::catalog::Drive {
+                root: r"Z:\".into(),
+                label: "NAS".into(),
+                kind: crate::catalog::Kind::Network,
+                indexed: false,
+            },
+        ]);
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].id, r"drive:C:\");
+        assert_eq!(records[0].title, "Local Disk (C:)");
+        assert_eq!(records[0].extension_title, "Drive");
+        assert!(records[0].keywords.iter().any(|k| k == "ssd"));
+        assert!(records[0].keywords.iter().any(|k| k == "hdd"));
+        assert_eq!(records[1].title, "Games SSD (D:)");
+        assert_eq!(records[2].id, r"drive:P:\");
+        assert_eq!(records[2].title, "pCloud Drive (P:)");
+        assert_eq!(records[2].extension_title, "USB Drive");
+        assert!(records[2].keywords.iter().any(|k| k == "usb"));
+        assert!(records[2].keywords.iter().any(|k| k == "P:"));
     }
 }
