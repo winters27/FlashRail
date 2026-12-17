@@ -9,7 +9,7 @@ use flashrail_core::ai::chat::{local_midnight, Summary};
 use flashrail_core::presenter::Look;
 use flashrail_native::ui::ask::brain::{AskBrain, AskCall, FakeAskBrain};
 use flashrail_native::ui::ask::AskView;
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{px, size, Entity, Modifiers, TestAppContext, VisualTestContext};
 
 fn open(
     cx: &mut TestAppContext,
@@ -231,5 +231,37 @@ fn the_title_never_crosses_the_rail_hairline(cx: &mut TestAppContext) {
         "title right ({:?}) must truncate before the who capsule ({:?})",
         title.right(),
         who.left()
+    );
+}
+
+/// At the narrowest 560 px width with the rail open, the who capsule stays capped inside
+/// the main pane and never overlaps the vertical rail hairline.
+#[gpui::test]
+fn narrow_ai_chat_caps_who_pill_inside_main_pane(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(
+        cx,
+        vec![said("a", "Short title", 60, true)],
+    );
+    vcx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.ready.model = "anthropic/claude-opus-4-6-extended-preview".into();
+            cx.notify();
+        });
+    });
+    vcx.simulate_resize(size(px(560.0), px(720.0)));
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let rail = vcx
+        .debug_bounds("ask-sidebar")
+        .expect("rail is open");
+    let who = vcx
+        .debug_bounds("ask-who")
+        .expect("who capsule sits in the bar");
+    assert!(
+        who.left() >= rail.right(),
+        "narrow who capsule left ({:?}) must stay right of the rail hairline ({:?})",
+        who.left(),
+        rail.right()
     );
 }

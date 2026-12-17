@@ -493,6 +493,12 @@ pub const SETTINGS: &[Setting] = &[
         "Speech model",
         "whisper tiny base small medium download",
     ),
+    s(
+        "dictation",
+        "Dictation",
+        "Keep model warm",
+        "warm memory ram idle unload timeout seconds minutes local worker",
+    ),
     // Dictation's own history, inside dictation where it belongs.
     m(
         "dictation",

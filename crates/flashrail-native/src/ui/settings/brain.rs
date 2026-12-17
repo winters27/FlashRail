@@ -203,6 +203,7 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn update_whisper_engine(&self, retry: bool) -> Answer<Result<(), String>>;
     fn remove_whisper_model(&self, model_id: String) -> Answer<Result<bool, String>>;
     fn stop_whisper_server(&self) -> Answer<()>;
+    fn unload_local_dictation(&self) -> Answer<()>;
     fn dictation_hook_state(&self) -> Answer<HookState>;
     fn reset_dictation_hook(&self) -> Answer<()>;
     fn dictation_history(&self) -> Answer<Vec<DictationEntry>>;
@@ -863,6 +864,13 @@ impl SettingsBrain for CoreSettingsBrain {
         })
     }
 
+    fn unload_local_dictation(&self) -> Answer<()> {
+        let work = self.blocking(flashrail_core::dictation::commands::unload_local_dictation);
+        Box::pin(async move {
+            let _ = work.await;
+        })
+    }
+
     fn dictation_hook_state(&self) -> Answer<HookState> {
         let work = self.blocking(flashrail_core::dictation::commands::dictation_hook_state);
         Box::pin(async move { work.await.unwrap_or_default() })
@@ -1435,6 +1443,7 @@ pub enum SettingsCall {
     EndHotkeyCapture(u64),
     InstallLocalDictation(String),
     StopLocalDictationInstall,
+    UnloadLocalDictation,
     OpenLauncher(Option<String>),
     AiAddKey(String, Option<Service>),
     AiAddKeys(String),
@@ -2309,6 +2318,14 @@ impl SettingsBrain for FakeSettingsBrain {
     }
 
     fn stop_whisper_server(&self) -> Answer<()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn unload_local_dictation(&self) -> Answer<()> {
+        self.with_state(|s| {
+            s.calls.push(SettingsCall::UnloadLocalDictation);
+            s.local_dictation.loaded = false;
+        });
         Box::pin(std::future::ready(()))
     }
 

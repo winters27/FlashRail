@@ -439,6 +439,7 @@ pub enum RowAnchor {
     DictationAppContext,
     DictationVocabulary,
     DictationSpeechModel,
+    DictationKeepWarm,
     DictationTranscripts,
     DictationClearHistory,
     DictationStats,
@@ -684,6 +685,7 @@ impl RowAnchor {
             ("dictation", "Use the frontmost application") => DictationAppContext,
             ("dictation", "Vocabulary") => DictationVocabulary,
             ("dictation", "Speech model") => DictationSpeechModel,
+            ("dictation", "Keep model warm") => DictationKeepWarm,
             ("dictation", "Transcripts") => DictationTranscripts,
             ("dictation", "Clear dictation history") => DictationClearHistory,
             ("dictation", "Dictation statistics") => DictationStats,
@@ -910,6 +912,7 @@ impl RowAnchor {
             | DictationAppContext
             | DictationVocabulary
             | DictationSpeechModel
+            | DictationKeepWarm
             | DictationTranscripts
             | DictationClearHistory
             | DictationStats => PanelId::Dictation,

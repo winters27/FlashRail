@@ -11,7 +11,7 @@ use flashrail_core::commands::store::{Installed, InstalledCommand, PermissionSta
 use flashrail_core::commands::system::{VoiceDownloading, VoiceStatus};
 use flashrail_core::dictation::assets::{Engine as DictationEngine, WhisperModel};
 use flashrail_core::dictation::history::{Entry as DictationEntry, Stats as DictationStats};
-use flashrail_core::dictation::models::{AudioInputDevice, SetupProgress};
+use flashrail_core::dictation::models::{AudioInputDevice, SetupProgress, KEEP_WARM_STOPS};
 use flashrail_core::preferences::{Appearance, McpAction, McpServer};
 use flashrail_core::presenter::Look;
 use flashrail_core::update::Progress as UpdateProgress;
@@ -21,7 +21,7 @@ use flashrail_native::ui::settings::panels;
 use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
 use flashrail_native::ui::settings::{intercept_settings_keys, SettingsView};
 use flashrail_native::ui::theme::{self, Loaded};
-use gpui::{px, size, Entity, TestAppContext, VisualTestContext};
+use gpui::{px, size, Entity, Modifiers, TestAppContext, VisualTestContext};
 
 struct AdvancedHarness<'a> {
     view: Entity<SettingsView>,
@@ -417,6 +417,68 @@ fn installing_a_model_draws_on_its_card_and_ends_cleanly_every_way(cx: &mut Test
             .filter(|call| matches!(call, SettingsCall::InstallLocalDictation(id) if id == "parakeet-v3"))
             .count()),
         3
+    );
+}
+
+#[gpui::test]
+fn dictation_keep_warm_slider_renders_steps_and_hides_for_cloud(cx: &mut TestAppContext) {
+    let brain = rich_w94_brain();
+    brain.with_state(|s| {
+        s.prefs.dictation.provider_id = "local".to_string();
+        s.prefs.dictation.keep_warm_seconds = 30;
+    });
+    let harness = open_advanced_harness(cx, brain.clone());
+    harness.cx.update(|window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::Dictation, None, window, cx)
+        });
+    });
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert!(
+        harness.cx.debug_bounds("dictation-keep-warm-track").is_some(),
+        "Keep model warm slider must render for local dictation"
+    );
+
+    let dec = harness
+        .cx
+        .debug_bounds("dictation-keep-warm-dec")
+        .expect("dec button");
+    harness.cx.simulate_click(dec.center(), Modifiers::none());
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        brain.with_state(|s| s.prefs.dictation.keep_warm_seconds),
+        0,
+        "stepping down from 30s sets keep_warm_seconds to Off (0)"
+    );
+
+    for &want in &KEEP_WARM_STOPS[1..] {
+        let inc = harness
+            .cx
+            .debug_bounds("dictation-keep-warm-inc")
+            .expect("inc button");
+        harness.cx.simulate_click(inc.center(), Modifiers::none());
+        harness.cx.run_until_parked();
+        harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            brain.with_state(|s| s.prefs.dictation.keep_warm_seconds),
+            want,
+            "stepping up should land on {want}s"
+        );
+    }
+
+    harness.cx.update(|_, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.update_prefs(|p| p.dictation.provider_id = "groq".to_string(), cx);
+        });
+    });
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        harness.cx.debug_bounds("dictation-keep-warm-track").is_none(),
+        "Keep model warm slider must hide for cloud dictation backends"
     );
 }
 

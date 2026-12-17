@@ -179,6 +179,8 @@ fn inset_focus_outline(tokens: &SettingsTokens) -> BoxShadow {
 fn is_warning_hint(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("ram")
+        || lower.contains("memory")
+        || lower.contains("mb warm")
         || lower.contains("windows hello")
         || lower.contains("accessibility")
         || lower.contains("elevated")
@@ -1283,8 +1285,10 @@ pub fn slider(
 
     let step_btn =
         |suffix: &'static str, glyph: &'static str, target: f32, cb: SliderStepCallback| {
+            let sel = format!("{id_prefix}-{suffix}");
             div()
-                .id(SharedString::from(format!("{id_prefix}-{suffix}")))
+                .id(SharedString::from(sel.clone()))
+                .debug_selector(move || sel.clone())
                 .w(px(22.0))
                 .h(px(22.0))
                 .rounded(px(CONTROL_RADIUS))
@@ -1337,8 +1341,10 @@ pub fn slider(
         inset: true,
     };
 
+    let track_sel = format!("{id_prefix}-track");
     let mut track = div()
-        .id(SharedString::from(format!("{id_prefix}-track")))
+        .id(SharedString::from(track_sel.clone()))
+        .debug_selector(move || track_sel.clone())
         .relative()
         .w(px(track_width))
         .h(px(20.0))
@@ -1545,8 +1551,10 @@ pub fn spectral_slider(
 
     let step_btn =
         |suffix: &'static str, glyph: &'static str, target: f32, cb: SliderStepCallback| {
+            let sel = format!("{id_prefix}-{suffix}");
             div()
-                .id(SharedString::from(format!("{id_prefix}-{suffix}")))
+                .id(SharedString::from(sel.clone()))
+                .debug_selector(move || sel.clone())
                 .w(px(22.0))
                 .h(px(22.0))
                 .rounded(px(CONTROL_RADIUS))
@@ -1601,8 +1609,10 @@ pub fn spectral_slider(
 
     let thumb_w = 8.0f32;
     let thumb_left = (fill_width - thumb_w * 0.5).clamp(0.0, track_width - thumb_w);
+    let track_sel = format!("{id_prefix}-track");
     let mut track = div()
-        .id(SharedString::from(format!("{id_prefix}-track")))
+        .id(SharedString::from(track_sel.clone()))
+        .debug_selector(move || track_sel.clone())
         .relative()
         .w(px(track_width))
         .h(px(20.0))

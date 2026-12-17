@@ -1451,6 +1451,7 @@ impl SettingsBrain for GatedEffortBrain {
         fn update_whisper_engine(&self, retry: bool) -> Answer<Result<(), String>>;
         fn remove_whisper_model(&self, model_id: String) -> Answer<Result<bool, String>>;
         fn stop_whisper_server(&self) -> Answer<()>;
+        fn unload_local_dictation(&self) -> Answer<()>;
         fn dictation_hook_state(&self) -> Answer<HookState>;
         fn reset_dictation_hook(&self) -> Answer<()>;
         fn dictation_history(&self) -> Answer<Vec<DictationEntry>>;

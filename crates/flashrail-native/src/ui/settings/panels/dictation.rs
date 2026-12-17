@@ -1,4 +1,4 @@
-//! Dictation panel (22 `RowAnchor`s, including Transcripts and DictationStats).
+//! Dictation panel (23 `RowAnchor`s, including Keep model warm, Transcripts, and DictationStats).
 //!
 //! Configures voice-to-text trigger & hook health, output routing, system vs
 //! prioritized microphone order, listening behavior, the speech model (Parakeet
@@ -9,9 +9,11 @@
 
 use std::time::Instant;
 
-use flashrail_core::dictation::assets::{engine_of, Engine};
+use flashrail_core::dictation::assets::{engine_of, memory_of, Engine};
 use flashrail_core::dictation::history::Range as HistoryRange;
-use flashrail_core::dictation::models::{OutputMode, SetupProgress};
+use flashrail_core::dictation::models::{
+    LocalSetupStatus, OutputMode, SetupProgress, KEEP_WARM_STOPS,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     div, px, relative, ClipboardItem, Context, Div, FontWeight, IntoElement, ParentElement,
@@ -21,8 +23,8 @@ use gpui_kit::{
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
     confirm_button, disclosure_group, disclosure_row, key_recorder, notice_banner, section,
-    segmented, select_trigger, text_field, toggle, SegmentedOption, SelectOption, CONTROL_RADIUS,
-    ROW_PAD_X,
+    segmented, select_trigger, slider, text_field, toggle, SegmentedOption, SelectOption,
+    CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -161,6 +163,64 @@ fn format_mb(bytes: u64) -> String {
 
 fn megabytes(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
+}
+
+/// Maps a configured `keep_warm_seconds` value to the nearest stop in [`KEEP_WARM_STOPS`].
+pub fn keep_warm_stop_index(secs: u64) -> usize {
+    KEEP_WARM_STOPS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, &stop)| stop.abs_diff(secs))
+        .map(|(idx, _)| idx)
+        .unwrap_or(1)
+}
+
+/// Short label for the Keep model warm slider (fits cleanly in the 56 px readout width).
+pub fn keep_warm_readout(secs: u64) -> &'static str {
+    match KEEP_WARM_STOPS[keep_warm_stop_index(secs)] {
+        0 => "Off",
+        30 => "30s",
+        120 => "2 min",
+        300 => "5 min",
+        900 => "15 min",
+        _ => "30 min",
+    }
+}
+
+fn selected_model_memory_mb(
+    local_status: &Option<LocalSetupStatus>,
+    model_id: &str,
+) -> Option<u64> {
+    let bytes = local_status
+        .as_ref()
+        .filter(|st| st.model_id == model_id && st.model_memory_bytes > 0)
+        .map(|st| st.model_memory_bytes)
+        .or_else(|| memory_of(model_id))?;
+    Some(megabytes(bytes).round() as u64)
+}
+
+/// Dynamic memory disclaimer under the "Keep model warm" slider.
+pub fn keep_warm_disclaimer(secs: u64, engine: Engine, memory_mb: Option<u64>) -> String {
+    if KEEP_WARM_STOPS[keep_warm_stop_index(secs)] == 0 {
+        if engine.in_process() {
+            "Closes FlashRail Dictation right after each dictation to keep memory free. Cold load takes about 1 second."
+                .to_string()
+        } else {
+            "Stops the local Whisper server right after each dictation to keep memory free."
+                .to_string()
+        }
+    } else {
+        let mb = memory_mb.unwrap_or(544);
+        if engine.in_process() {
+            format!(
+                "Keeps about {mb} MB warm in FlashRail Dictation for faster follow-up dictations, then closes it automatically. Cold load takes about 1 second."
+            )
+        } else {
+            format!(
+                "Keeps about {mb} MB warm in the local Whisper server for faster follow-up dictations, then stops it automatically."
+            )
+        }
+    }
 }
 
 /// Share of the bar the engine download fills, for a Whisper model whose engine is missing.
@@ -381,7 +441,7 @@ pub fn split_trigger_chord(chord: &str) -> (String, String) {
     }
 }
 
-/// Renders the Dictation panel with all 22 `RowAnchor`s painted cleanly.
+/// Renders the Dictation panel with all 23 `RowAnchor`s painted cleanly.
 pub fn render(
     view: &SettingsView,
     narrow: bool,
@@ -1157,6 +1217,8 @@ pub fn render(
     let e_check_eng = cx.entity().downgrade();
     let e_upd_eng = cx.entity().downgrade();
     let e_stop_srv = cx.entity().downgrade();
+    let e_unload_local = cx.entity().downgrade();
+    let selected_mb = selected_model_memory_mb(local_status, &d.model_id);
 
     let model_status_hint = match local_status {
         _ if !is_local => format!(
@@ -1169,9 +1231,16 @@ pub fn render(
         ),
         _ if local_engine.in_process() => {
             if local_status.as_ref().is_some_and(|st| st.loaded) {
-                "Runs inside Flashrail, so nothing leaves this PC. Loaded now.".to_string()
+                match selected_mb {
+                    Some(mb) => format!(
+                        "Runs locally in FlashRail Dictation, so nothing leaves this PC. Warm now (~{mb} MB)."
+                    ),
+                    None => "Runs locally in FlashRail Dictation, so nothing leaves this PC. Warm now."
+                        .to_string(),
+                }
             } else {
-                "Runs inside Flashrail, so nothing leaves this PC. Loads on first use.".to_string()
+                "Runs locally in FlashRail Dictation, so nothing leaves this PC. Starts on first use."
+                    .to_string()
             }
         }
         Some(st) => {
@@ -1257,6 +1326,32 @@ pub fn render(
                             }
                         },
                     ))
+                },
+            )
+            .when(
+                is_local
+                    && local_engine.in_process()
+                    && local_status.as_ref().is_some_and(|st| st.loaded),
+                |el| {
+                    el.child(
+                        view.panel_button("dict-unload-local", "Unload now", move |_, cx| {
+                            if let Some(v) = e_unload_local.upgrade() {
+                                v.update(cx, |view, cx| {
+                                    let brain = view.brain.clone();
+                                    cx.spawn(async move |weak, cx| {
+                                        polled("settings unload local dictation", async move {
+                                            brain.unload_local_dictation().await;
+                                            let _ = weak.update(cx, |view, cx| {
+                                                panels::refresh_dictation(view, cx);
+                                            });
+                                        })
+                                        .await
+                                    })
+                                    .detach();
+                                });
+                            }
+                        }),
+                    )
                 },
             )
             .when(
@@ -1549,11 +1644,52 @@ pub fn render(
         },
     );
 
+    let keep_warm_idx = keep_warm_stop_index(d.keep_warm_seconds);
+    let keep_warm_hint = keep_warm_disclaimer(d.keep_warm_seconds, local_engine, selected_mb);
+    let e_keep_warm = cx.entity().downgrade();
+    let keep_warm_row = view.row_anchor(
+        RowAnchor::DictationKeepWarm,
+        "Keep model warm",
+        Some(keep_warm_hint.into()),
+        slider(
+            "dictation-keep-warm",
+            keep_warm_idx as f32,
+            0.0,
+            (KEEP_WARM_STOPS.len() - 1) as f32,
+            1.0,
+            keep_warm_readout(d.keep_warm_seconds),
+            false,
+            None,
+            &t,
+            move |next, _, cx| {
+                let idx = next
+                    .round()
+                    .clamp(0.0, (KEEP_WARM_STOPS.len() - 1) as f32) as usize;
+                let secs = KEEP_WARM_STOPS[idx];
+                if let Some(v) = e_keep_warm.upgrade() {
+                    v.update(cx, |view, cx| {
+                        view.update_prefs_and_refresh(
+                            |p| p.dictation.keep_warm_seconds = secs,
+                            PostSaveRefresh::Dictation,
+                            cx,
+                        );
+                    });
+                }
+            },
+        )
+        .into_any_element(),
+        narrow || compact,
+        false,
+    );
+
     let mut engine_rows = vec![
         speech_model_header.into_any_element(),
         model_cards.into_any_element(),
-        more_engines_row.into_any_element(),
     ];
+    if is_local {
+        engine_rows.push(keep_warm_row.into_any_element());
+    }
+    engine_rows.push(more_engines_row.into_any_element());
     if more_engines_open {
         let mut more_rows = vec![backend_row.into_any_element()];
         if !is_local {
@@ -2157,5 +2293,37 @@ mod tests {
         assert_eq!(time_left(25.0), "about 25 s left");
         assert_eq!(time_left(61.0), "about 2 min left");
         assert_eq!(time_left(7200.0), "about 2 h left");
+    }
+
+    #[test]
+    fn keep_warm_stops_readouts_and_disclaimers_match_contract() {
+        let expected = [
+            (0, 0, "Off"),
+            (30, 1, "30s"),
+            (120, 2, "2 min"),
+            (300, 3, "5 min"),
+            (900, 4, "15 min"),
+            (1800, 5, "30 min"),
+        ];
+        for (secs, idx, readout) in expected {
+            assert_eq!(keep_warm_stop_index(secs), idx);
+            assert_eq!(keep_warm_readout(secs), readout);
+        }
+        assert_eq!(
+            keep_warm_disclaimer(0, Engine::Cohere, Some(544)),
+            "Closes FlashRail Dictation right after each dictation to keep memory free. Cold load takes about 1 second."
+        );
+        assert_eq!(
+            keep_warm_disclaimer(30, Engine::Cohere, Some(544)),
+            "Keeps about 544 MB warm in FlashRail Dictation for faster follow-up dictations, then closes it automatically. Cold load takes about 1 second."
+        );
+        assert_eq!(
+            keep_warm_disclaimer(0, Engine::Whisper, Some(649)),
+            "Stops the local Whisper server right after each dictation to keep memory free."
+        );
+        assert_eq!(
+            keep_warm_disclaimer(300, Engine::Whisper, Some(649)),
+            "Keeps about 649 MB warm in the local Whisper server for faster follow-up dictations, then stops it automatically."
+        );
     }
 }

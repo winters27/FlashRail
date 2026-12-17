@@ -3662,7 +3662,15 @@ impl AskView {
         const WHO_MIN_CAP: f32 = 160.0;
         let viewport_w = f32::from(window.viewport_size().width);
         let who_cap = if viewport_w > 0.0 {
-            WHO_MAX.min((viewport_w - TITLE_RESERVE).max(WHO_MIN_CAP))
+            let base = (viewport_w - TITLE_RESERVE).max(WHO_MIN_CAP);
+            let cap = if self.sidebar_open {
+                let main_room =
+                    (viewport_w - SIDEBAR_WIDTH - 3.0 * CAPTION_BUTTON_WIDTH - 24.0).max(80.0);
+                base.min(main_room)
+            } else {
+                base
+            };
+            WHO_MAX.min(cap)
         } else {
             WHO_MAX
         };
