@@ -1,5 +1,5 @@
 //! Build script for `flashrail-native`: the Windows resources every executable of the crate carries,
-//! the interface fonts, masked, and the app's delayed load of `DirectML.dll`.
+//! and the interface fonts, masked.
 //!
 //! **Resources.** One resource script, written into `OUT_DIR` because its version numbers come
 //! from the workspace version, holds the application manifest (`res/flashrail.manifest`, RT_MANIFEST
@@ -33,7 +33,6 @@ fn main() {
     retired_variables();
     resources(&manifest_dir, &out_dir);
     fonts(&out_dir);
-    delay_directml();
 }
 
 #[path = "build/retired.rs"]
@@ -48,21 +47,6 @@ fn retired_variables() {
     if let Some(why) = retired::refused(|name| env::var_os(name).is_some()) {
         panic!("{why}");
     }
-}
-
-/// The app loads `DirectML.dll` only when something first calls into it, never at its start.
-///
-/// The ONNX Runtime ort links statically is built with DirectML, so the app imports it though
-/// Flashrail runs no model on DirectML. ort's `copy-dylibs` (a default feature transcribe-rs turns on)
-/// puts a link named `DirectML.dll` beside every executable of a build, pointing into ort's
-/// download cache under `%LOCALAPPDATA%`. The loader looks in the program's own folder before
-/// System32, so a process that cannot follow that link (the cache was written inside a packaged
-/// app's private view of `%LOCALAPPDATA%`, and the process is outside it) failed to start with
-/// 0xC0000135 before any of Flashrail ran. Loaded on first use, the link is never read.
-fn delay_directml() {
-    // The package's one binary is the app.
-    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:DirectML.dll");
-    println!("cargo:rustc-link-arg-bins=delayimp.lib");
 }
 
 fn resources(manifest_dir: &Path, out_dir: &Path) {

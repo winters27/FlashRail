@@ -40,6 +40,11 @@ const PARAKEET_REVISION: &str = "8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce";
 const COHERE_REPO: &str = "onnx-community/cohere-transcribe-2.0-nano-ONNX";
 const COHERE_REVISION: &str = "772ddbc4c50b683b944afd58dc48e1bbc9040797";
 
+/// The files of the Cohere Nano export, flat in the model's directory.
+pub const COHERE_ENCODER: &str = "encoder_model_q4.onnx";
+pub const COHERE_DECODER: &str = "decoder_model_merged_q4.onnx";
+pub const COHERE_TOKENIZER: &str = "tokenizer.json";
+
 /// The one local dictation install running, if any, and the flag its
 /// downloads stop on.
 #[derive(Debug, Default)]
@@ -578,17 +583,14 @@ mod tests {
             assert!(url_for(nano, part).ends_with(part.file));
         }
         let names: Vec<&str> = nano.parts.iter().map(Part::local_name).collect();
-        for graph in [
-            crate::dictation::cohere::ENCODER,
-            crate::dictation::cohere::DECODER,
-        ] {
+        for graph in [COHERE_ENCODER, COHERE_DECODER] {
             assert!(names.contains(&graph), "{graph}");
             assert!(
                 names.contains(&format!("{graph}_data").as_str()),
                 "{graph}_data"
             );
         }
-        assert!(names.contains(&crate::dictation::cohere::TOKENIZER));
+        assert!(names.contains(&COHERE_TOKENIZER));
     }
 
     #[test]

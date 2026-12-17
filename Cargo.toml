@@ -6,7 +6,7 @@
 # by nothing on this branch; it is excluded so cargo never resolves it.
 [workspace]
 resolver = "3"
-members = ["crates/flashrail-core", "crates/flashrail-index", "crates/flashrail-match", "crates/flashrail-native", "crates/flashrail-supervisor"]
+members = ["crates/flashrail-core", "crates/flashrail-dictation", "crates/flashrail-index", "crates/flashrail-match", "crates/flashrail-native", "crates/flashrail-supervisor"]
 exclude = ["src-tauri"]
 
 # The one version. `package.json` is the source and `scripts/versions.mjs`

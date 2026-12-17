@@ -34,6 +34,8 @@ pub const IDENTIFIER: &str = "app.winters.flashrail";
 pub const PROGRAM_FILE: &str = "flashrail.exe";
 /// The app's file name. Named only inside this crate and in `crates/flashrail-native/Cargo.toml`.
 pub const APP_PROGRAM_FILE: &str = "flashrail-app.exe";
+/// The dictation worker's file name: local ONNX transcription runs in this child process.
+pub const DICTATION_PROGRAM_FILE: &str = "flashrail-dictation.exe";
 /// Both exes carry this; the app refuses a `Hello` that carries another one.
 pub const BUILD: &str = env!("FLASHRAIL_BUILD_ID");
 /// How long a quit may take: the orphan wait, the stop path's wait and the app's
@@ -311,6 +313,11 @@ pub fn app_program() -> PathBuf {
     app_program_beside(&running_exe())
 }
 
+/// The dictation worker beside the running exe.
+pub fn dictation_program() -> PathBuf {
+    dictation_program_beside(&running_exe())
+}
+
 /// `program()` for a given exe path, so a test needs no real exe.
 pub fn program_beside(exe: &Path) -> PathBuf {
     exe.with_file_name(PROGRAM_FILE)
@@ -319,6 +326,11 @@ pub fn program_beside(exe: &Path) -> PathBuf {
 /// `app_program()` for a given exe path, so a test needs no real exe.
 pub fn app_program_beside(exe: &Path) -> PathBuf {
     exe.with_file_name(APP_PROGRAM_FILE)
+}
+
+/// `dictation_program()` for a given exe path, so a test needs no real exe.
+pub fn dictation_program_beside(exe: &Path) -> PathBuf {
+    exe.with_file_name(DICTATION_PROGRAM_FILE)
 }
 
 /// The running exe. The only `current_exe(` outside test code.
@@ -649,9 +661,17 @@ mod tests {
             app_program_beside(exe),
             Path::new(r"C:\Program Files\Flashrail\flashrail-app.exe")
         );
+        assert_eq!(
+            dictation_program_beside(exe),
+            Path::new(r"C:\Program Files\Flashrail\flashrail-dictation.exe")
+        );
         let sup = Path::new(r"D:\x\flashrail.exe");
         assert_eq!(program_beside(sup), sup);
         assert_eq!(app_program_beside(sup), Path::new(r"D:\x\flashrail-app.exe"));
+        assert_eq!(
+            dictation_program_beside(sup),
+            Path::new(r"D:\x\flashrail-dictation.exe")
+        );
     }
 
     #[test]

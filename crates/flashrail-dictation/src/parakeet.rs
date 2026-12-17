@@ -1,33 +1,27 @@
-//! Parakeet, run inside Flashrail rather than beside it.
-//!
-//! The whisper models are served by a whisper.cpp process over HTTP. Parakeet
-//! needs none of that: `transcribe-rs` runs it on ONNX Runtime, linked into
-//! the exe, so a transcription is a function call on the samples already in
-//! hand. [`crate::dictation::resident`] holds it while it is in use.
+//! Parakeet TDT 0.6B v3, run inside `flashrail-dictation.exe` on ONNX Runtime.
 
 use std::path::Path;
 
 use transcribe_rs::onnx::parakeet::{ParakeetModel, ParakeetParams};
 use transcribe_rs::onnx::Quantization;
 
-use crate::dictation::error::{DictationError, Result};
-use crate::dictation::resident::LocalModel;
+use crate::worker::SpeechModel;
 
 struct Parakeet(ParakeetModel);
 
-impl LocalModel for Parakeet {
-    fn transcribe(&mut self, samples: &[f32], _language: Option<&str>) -> Result<String> {
+impl SpeechModel for Parakeet {
+    fn transcribe(&mut self, samples: &[f32], _language: Option<&str>) -> Result<String, String> {
         self.0
             .transcribe_with(samples, &ParakeetParams::default())
             .map(|result| result.text)
-            .map_err(|err| DictationError::Other(format!("Parakeet could not transcribe: {err}")))
+            .map_err(|err| format!("Parakeet could not transcribe: {err}"))
     }
 }
 
 /// Loads the int8 export from `dir`, which holds its four files.
-pub fn load(dir: &Path) -> Result<Box<dyn LocalModel>> {
+pub fn load(dir: &Path) -> Result<Box<dyn SpeechModel>, String> {
     let model = ParakeetModel::load(dir, &Quantization::Int8)
-        .map_err(|err| DictationError::Other(format!("Parakeet would not load: {err}")))?;
+        .map_err(|err| format!("Parakeet would not load: {err}"))?;
     Ok(Box::new(Parakeet(model)))
 }
 

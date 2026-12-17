@@ -1,4 +1,4 @@
-//! Cohere Transcribe 2 Nano, run inside Flashrail on ONNX Runtime.
+//! Cohere Transcribe 2 Nano, run inside `flashrail-dictation.exe` on ONNX Runtime.
 //!
 //! The ONNX export is the Transformers.js one: an encoder that takes NeMo-style
 //! log-mel features and a merged decoder with a per-layer key/value cache, decoded
@@ -21,8 +21,9 @@ use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use transcribe_rs::decode::GreedyDecoder;
 
-use crate::dictation::error::{DictationError, Result};
-use crate::dictation::resident::LocalModel;
+use crate::worker::SpeechModel;
+
+type Result<T> = std::result::Result<T, String>;
 
 pub const SAMPLE_RATE: usize = 16_000;
 const N_FFT: usize = 512;
@@ -314,12 +315,15 @@ const START_PIECE: &str = "\u{2581}";
 
 impl Tokens {
     pub fn parse(json: &str) -> Result<Self> {
-        let file: TokenizerFile = serde_json::from_str(json).map_err(|err| {
-            DictationError::Other(format!("Nano's tokenizer would not read: {err}"))
-        })?;
-        let start = file.model.vocab.get(START_PIECE).copied().ok_or_else(|| {
-            DictationError::Other("Nano's tokenizer has no decoder start token".to_string())
-        })? as i64;
+        let file: TokenizerFile = serde_json::from_str(json)
+            .map_err(|err| format!("Nano's tokenizer would not read: {err}"))?;
+        let start = file
+            .model
+            .vocab
+            .get(START_PIECE)
+            .copied()
+            .ok_or_else(|| "Nano's tokenizer has no decoder start token".to_string())?
+            as i64;
         let size = file
             .model
             .vocab
@@ -351,7 +355,7 @@ impl Tokens {
         self.ids
             .get(token)
             .copied()
-            .ok_or_else(|| DictationError::Other(format!("Nano's tokenizer has no {token}")))
+            .ok_or_else(|| format!("Nano's tokenizer has no {token}"))
     }
 
     /// The decoder's prompt: the start token, then context, transcript, punctuation,
@@ -415,11 +419,13 @@ impl CohereNano {
     pub fn load(dir: &Path) -> Result<Self> {
         let session = |file: &str| {
             transcribe_rs::onnx::session::create_session(&dir.join(file))
-                .map_err(|err| DictationError::Other(format!("Nano would not load {file}: {err}")))
+                .map_err(|err| format!("Nano would not load {file}: {err}"))
         };
         let encoder = session(ENCODER)?;
         let decoder = session(DECODER)?;
-        let tokens = Tokens::parse(&std::fs::read_to_string(dir.join(TOKENIZER))?)?;
+        let tokenizer_json = std::fs::read_to_string(dir.join(TOKENIZER))
+            .map_err(|err| format!("Nano's tokenizer would not read: {err}"))?;
+        let tokens = Tokens::parse(&tokenizer_json)?;
 
         let mut self_caches = Vec::new();
         let mut cross_caches = Vec::new();
@@ -433,7 +439,7 @@ impl CohereNano {
                 .tensor_shape()
                 .and_then(|shape| shape.get(1).copied())
                 .and_then(|heads| usize::try_from(heads).ok())
-                .ok_or_else(|| DictationError::Other(format!("Nano's {name} has no head count")))?;
+                .ok_or_else(|| format!("Nano's {name} has no head count"))?;
             let cache = Cache {
                 input: name.to_string(),
                 output: format!("present.{rest}"),
@@ -446,9 +452,9 @@ impl CohereNano {
             }
         }
         if self_caches.is_empty() || self_caches.len() != cross_caches.len() {
-            return Err(DictationError::Other(
+            return Err(
                 "Nano's decoder does not take one key/value cache per layer".to_string(),
-            ));
+            );
         }
 
         Ok(Self {
@@ -597,14 +603,14 @@ impl CohereNano {
     }
 }
 
-impl LocalModel for CohereNano {
+impl SpeechModel for CohereNano {
     fn transcribe(&mut self, samples: &[f32], language: Option<&str>) -> Result<String> {
         self.transcribe_as(samples, language, MODE)
     }
 }
 
-fn inference(err: impl std::fmt::Display) -> DictationError {
-    DictationError::Other(format!("Nano could not transcribe: {err}"))
+fn inference(err: impl std::fmt::Display) -> String {
+    format!("Nano could not transcribe: {err}")
 }
 
 #[cfg(test)]
@@ -639,7 +645,7 @@ mod tests {
     #[test]
     fn features_match_the_transformers_js_extractor() {
         let golden: Golden = serde_json::from_str(include_str!(
-            "../../tests/fixtures/cohere_nano_features.json"
+            "../../flashrail-core/tests/fixtures/cohere_nano_features.json"
         ))
         .expect("golden");
         let ours = Features::new().of(&golden_signal(golden.samples));

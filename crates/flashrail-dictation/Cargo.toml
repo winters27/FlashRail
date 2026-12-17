@@ -1,0 +1,31 @@
+[package]
+name = "flashrail-dictation"
+version.workspace = true
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Flashrail's out-of-process local speech transcription worker"
+publish = false
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "flashrail-dictation"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+# Parakeet TDT 0.6B v3 and Cohere Transcribe 2 Nano on ONNX Runtime.
+# Exact versions already in Cargo.lock so no new external crates are added.
+ort = "=2.0.0-rc.13"
+transcribe-rs = { version = "0.3.12", features = ["onnx"] }
+ndarray = "0.17"
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Globalization"] }
+
+[build-dependencies]
+embed-resource = "=3.0.11"
