@@ -46,9 +46,12 @@ const TRACKER_SIZE: f32 = 1.0;
 const LANDING_MARGIN: f32 = 24.0;
 const PROVIDER_GAP: f32 = 10.0;
 const MAIN_ROWS_SHOWN: usize = 8;
+const NAME_FIELD_WIDTH: f32 = 280.0;
+const NAME_ERROR_GAP: f32 = 4.0;
 const CHECKING_LONG_AFTER: Duration = Duration::from_secs(4);
 const STOP_CHECKING: &str = "Stop checking";
 const MAKE_DEFAULT: &str = "Make default";
+const RENAME: &str = "Rename";
 const CHECKED_JUST_NOW: &str = "Checked just now";
 const NOTHING_SPENT_YET: &str = "Nothing spent yet";
 
@@ -114,6 +117,24 @@ pub struct Advanced {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Where an open name field sits: under a verdict line, or in a key card's title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamingAt {
+    Verdict,
+    Card,
+}
+
+/// The one name field open for a key.
+pub struct Naming {
+    pub provider_id: String,
+    pub at: NamingAt,
+    pub field: Entity<InputState>,
+    pub typed: bool,
+    pub error: Option<SharedString>,
+    opened_with: String,
+    _subscription: Subscription,
+}
+
 /// Settings > AI's key state.
 pub struct KeysState {
     pub cards: Vec<KeyCard>,
@@ -142,6 +163,7 @@ pub struct KeysState {
     pub custom_key: Entity<InputState>,
     pub custom_revealed: bool,
     pub verdict_first_control: Option<usize>,
+    pub naming: Option<Naming>,
     token: u64,
 }
 
@@ -197,6 +219,7 @@ impl KeysState {
                 custom_key,
                 custom_revealed: false,
                 verdict_first_control: None,
+                naming: None,
                 token: 0,
             },
             subscription,
@@ -275,6 +298,204 @@ pub fn paste_event(
     }
 }
 
+/// What the name field's events do: Enter saves, leaving it saves what was typed, and a blur
+/// while the window is in the background changes nothing.
+pub fn naming_event(
+    view: &mut SettingsView,
+    event: &InputEvent,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    let Some(naming) = view.panels.ai.naming.as_mut() else {
+        return;
+    };
+    match event {
+        InputEvent::Change => {
+            naming.typed = true;
+            naming.error = None;
+            cx.notify();
+        }
+        InputEvent::PressEnter { .. } => save_naming(view, true, window, cx),
+        InputEvent::Blur => {
+            if !window.is_window_active() {
+                return;
+            }
+            if naming.typed {
+                save_naming(view, false, window, cx);
+            } else {
+                close_naming(view, false, window, cx);
+            }
+        }
+        InputEvent::Focus => {}
+    }
+}
+
+/// Opens the name field for `provider_id`, focused, holding `label` selected.
+pub fn open_naming(
+    view: &mut SettingsView,
+    provider_id: String,
+    at: NamingAt,
+    label: String,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    let field = cx.new(|cx| {
+        let mut field = InputState::new(window, cx).placeholder(words::name_placeholder());
+        field.set_value(label.clone(), window, cx);
+        field
+    });
+    let subscription = cx.subscribe_in(
+        &field,
+        window,
+        |view: &mut SettingsView, _, event: &InputEvent, window, cx| {
+            guard("settings ai name field", || naming_event(view, event, window, cx))
+        },
+    );
+    view.panels.ai.naming = Some(Naming {
+        provider_id,
+        at,
+        field: field.clone(),
+        typed: false,
+        error: None,
+        opened_with: label,
+        _subscription: subscription,
+    });
+    field.update(cx, |field, cx| {
+        field.focus(window, cx);
+        field.select_all(window, cx);
+    });
+    cx.notify();
+}
+
+/// Closes the name field without saving; `refocus` puts focus where the field was opened from.
+pub fn close_naming(
+    view: &mut SettingsView,
+    refocus: bool,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    let Some(naming) = view.panels.ai.naming.take() else {
+        return;
+    };
+    let at = naming.at;
+    drop(naming);
+    if refocus {
+        match at {
+            NamingAt::Verdict => {
+                let paste = view.panels.ai.paste.clone();
+                paste.update(cx, |field, cx| field.focus(window, cx));
+            }
+            NamingAt::Card => window.focus(&view.focus_handle, cx),
+        }
+    }
+    cx.notify();
+}
+
+fn save_naming(
+    view: &mut SettingsView,
+    refocus: bool,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    let Some(naming) = view.panels.ai.naming.as_mut() else {
+        return;
+    };
+    let value = naming.field.read(cx).value().to_string();
+    if value.trim() == naming.opened_with.trim() {
+        close_naming(view, refocus, window, cx);
+        return;
+    }
+    naming.typed = false;
+    let id = naming.provider_id.clone();
+    let at = naming.at;
+    let answer = view.brain.ai_rename_key(id.clone(), value);
+    cx.spawn_in(window, async move |weak, cx| {
+        polled("settings ai rename key", async move {
+            let res = answer.await;
+            let _ = weak.update_in(cx, |view, window, cx| {
+                named(view, &id, at, res, refocus, window, cx)
+            });
+        })
+        .await
+    })
+    .detach();
+}
+
+fn named(
+    view: &mut SettingsView,
+    id: &str,
+    at: NamingAt,
+    res: Result<String, String>,
+    refocus: bool,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    let open = view
+        .panels
+        .ai
+        .naming
+        .as_ref()
+        .is_some_and(|naming| naming.provider_id == id && naming.at == at);
+    match res {
+        Ok(said) => {
+            if open {
+                close_naming(view, refocus, window, cx);
+            }
+            let state = &mut view.panels.ai;
+            match at {
+                NamingAt::Verdict => {
+                    for check in state.check.iter_mut().chain(state.checks.iter_mut()) {
+                        if check.provider_id.as_deref() == Some(id) {
+                            if !said.is_empty() {
+                                check.words = said.clone();
+                            }
+                            check
+                                .buttons
+                                .retain(|pressed| !matches!(pressed, KeyButton::NameKey { .. }));
+                        }
+                    }
+                }
+                NamingAt::Card => {
+                    if !said.is_empty() {
+                        state.note = Some(said);
+                    }
+                }
+            }
+            refresh_keys(view, cx);
+        }
+        Err(err) => match view.panels.ai.naming.as_mut().filter(|_| open) {
+            Some(naming) => {
+                naming.error = Some(err.into());
+                if refocus {
+                    let field = naming.field.clone();
+                    field.update(cx, |field, cx| field.focus(window, cx));
+                }
+            }
+            None => view.panels.ai_error = Some(err.into()),
+        },
+    }
+    cx.notify();
+}
+
+fn keep_naming(state: &mut KeysState) {
+    let gone = state.naming.as_ref().is_some_and(|naming| {
+        !state
+            .cards
+            .iter()
+            .any(|card| card.provider_id == naming.provider_id)
+    });
+    if gone {
+        state.naming = None;
+    }
+}
+
+fn line_of(state: &mut KeysState, line: Option<usize>) -> Option<&mut KeyCheck> {
+    match line {
+        None => state.check.as_mut(),
+        Some(at) => state.checks.get_mut(at),
+    }
+}
+
 fn check_pasted(
     view: &mut SettingsView,
     text: &str,
@@ -321,6 +542,13 @@ pub fn stop_checking(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
 pub fn run(view: &mut SettingsView, run: Run, window: &mut Window, cx: &mut Context<SettingsView>) {
     let brain = view.brain.clone();
     let state = &mut view.panels.ai;
+    if state
+        .naming
+        .as_ref()
+        .is_some_and(|naming| naming.at == NamingAt::Verdict)
+    {
+        state.naming = None;
+    }
     state.token += 1;
     let token = state.token;
     state.checking = Some(Checking {
@@ -456,6 +684,7 @@ pub fn refresh_keys(view: &SettingsView, cx: &mut Context<SettingsView>) {
                 let state = &mut view.panels.ai;
                 state.cards = cards;
                 state.cards_loaded = true;
+                keep_naming(state);
                 cx.notify();
             });
         })
@@ -489,6 +718,7 @@ pub fn shown(view: &SettingsView, cx: &mut Context<SettingsView>) {
 
 fn press_key_button(
     view: &mut SettingsView,
+    line: Option<usize>,
     button: &KeyButton,
     window: &mut Window,
     cx: &mut Context<SettingsView>,
@@ -509,7 +739,19 @@ fn press_key_button(
                 run(view, Run::Unchecked { text, service }, window, cx);
             }
         }
-        KeyButton::NameKey { .. } | KeyButton::ReplaceInstead { .. } => {}
+        KeyButton::NameKey { provider_id } => open_naming(
+            view,
+            provider_id.clone(),
+            NamingAt::Verdict,
+            String::new(),
+            window,
+            cx,
+        ),
+        KeyButton::ReplaceInstead {
+            provider_id,
+            old_id,
+            ..
+        } => replace_instead(view, line, provider_id.clone(), old_id.clone(), window, cx),
         KeyButton::ChooseService => {
             view.panels.ai.choosing_service = true;
             cx.notify();
@@ -533,10 +775,52 @@ fn press_key_button(
         KeyButton::UseForNewChats {
             provider_id,
             model,
-            name,
             ..
-        } => set_default(view, provider_id.clone(), model.clone(), name.clone(), cx),
+        } => set_default(
+            view,
+            provider_id.clone(),
+            model.clone(),
+            Said::Line(line, button.clone()),
+            cx,
+        ),
     }
+}
+
+fn replace_instead(
+    view: &mut SettingsView,
+    line: Option<usize>,
+    new_id: String,
+    old_id: String,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    view.panels.ai_error = None;
+    let answer = view.brain.ai_replace_key(new_id, old_id);
+    cx.spawn_in(window, async move |weak, cx| {
+        polled("settings ai replace key", async move {
+            let res = answer.await;
+            let _ = weak.update_in(cx, |view, window, cx| {
+                match res {
+                    Ok(said) => {
+                        if let Some(check) = line_of(&mut view.panels.ai, line) {
+                            if !said.is_empty() {
+                                check.words = said;
+                            }
+                            check.buttons.clear();
+                        }
+                    }
+                    Err(err) => view.panels.ai_error = Some(err.into()),
+                }
+                refresh_keys(view, cx);
+                refresh_spending(view, cx);
+                let paste = view.panels.ai.paste.clone();
+                paste.update(cx, |field, cx| field.focus(window, cx));
+                cx.notify();
+            });
+        })
+        .await
+    })
+    .detach();
 }
 
 fn choose_service(
@@ -592,11 +876,18 @@ fn submit_custom(view: &mut SettingsView, window: &mut Window, cx: &mut Context<
     );
 }
 
+/// Where the words a new default answers with are shown: in place of the verdict (a model row),
+/// or on the verdict line whose button was pressed, which loses that button.
+enum Said {
+    Row,
+    Line(Option<usize>, KeyButton),
+}
+
 fn set_default(
     view: &mut SettingsView,
     provider_id: String,
     model: String,
-    name: String,
+    said: Said,
     cx: &mut Context<SettingsView>,
 ) {
     view.panels.ai_error = None;
@@ -608,15 +899,25 @@ fn set_default(
             let cards = brain.ai_keys().await;
             let _ = weak.update(cx, |view, cx| {
                 match res {
-                    Ok(_) => {
+                    Ok(answered) => {
                         let state = &mut view.panels.ai;
-                        state.checks.clear();
-                        state.choosing_service = false;
-                        state.check = Some(KeyCheck {
-                            verdict: Verdict::Accepted,
-                            words: words::new_chats_now_use(&name),
-                            ..KeyCheck::default()
-                        });
+                        match said {
+                            Said::Row => {
+                                state.checks.clear();
+                                state.choosing_service = false;
+                                state.check = Some(KeyCheck {
+                                    verdict: Verdict::Accepted,
+                                    words: answered,
+                                    ..KeyCheck::default()
+                                });
+                            }
+                            Said::Line(line, pressed) => {
+                                if let Some(check) = line_of(state, line) {
+                                    check.words = answered;
+                                    check.buttons.retain(|held| *held != pressed);
+                                }
+                            }
+                        }
                     }
                     Err(err) => view.panels.ai_error = Some(err.into()),
                 }
@@ -702,6 +1003,7 @@ fn remove_key(view: &mut SettingsView, provider_id: String, cx: &mut Context<Set
             let _ = weak.update(cx, |view, cx| {
                 let state = &mut view.panels.ai;
                 state.cards = cards;
+                keep_naming(state);
                 state.advanced.remove(&provider_id);
                 state.last_checked = None;
                 match res {
@@ -720,11 +1022,13 @@ fn remove_key(view: &mut SettingsView, provider_id: String, cx: &mut Context<Set
     .detach();
 }
 
-fn reset_spending(view: &mut SettingsView, provider_id: String, cx: &mut Context<SettingsView>) {
+fn reset_spending(view: &mut SettingsView, accounts: Vec<String>, cx: &mut Context<SettingsView>) {
     let brain = view.brain.clone();
     cx.spawn(async move |weak, cx| {
         polled("settings ai reset spending", async move {
-            let _ = brain.ai_usage_reset(provider_id).await;
+            for account in accounts {
+                let _ = brain.ai_usage_reset(account).await;
+            }
             let spending = brain.ai_spending().await;
             let _ = weak.update(cx, |view, cx| {
                 view.panels.ai.spending = spending;
@@ -1349,7 +1653,14 @@ fn status_line(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Opti
                 .iter()
                 .cloned()
                 .enumerate()
-                .filter(|(_, pressed)| matches!(pressed, KeyButton::UseForNewChats { .. }))
+                .filter(|(_, pressed)| {
+                    matches!(
+                        pressed,
+                        KeyButton::UseForNewChats { .. }
+                            | KeyButton::NameKey { .. }
+                            | KeyButton::ReplaceInstead { .. }
+                    )
+                })
                 .collect();
             let mut line = div()
                 .w_full()
@@ -1359,7 +1670,12 @@ fn status_line(view: &mut SettingsView, weak: &WeakEntity<SettingsView>) -> Opti
                 .child(verdict_words(view, check, selector.clone()));
             if !pressable.is_empty() {
                 any = true;
-                line = line.child(key_buttons(view, weak, &selector, pressable));
+                line = line.child(key_buttons(view, weak, &selector, Some(at), pressable));
+            }
+            if let Some(naming) =
+                naming_block(view, check.provider_id.as_deref(), NamingAt::Verdict)
+            {
+                line = line.child(naming);
             }
             block = block.child(line);
         }
@@ -1389,7 +1705,7 @@ fn open_chat_button(view: &SettingsView, weak: &WeakEntity<SettingsView>) -> Div
         "ai-open-chat".to_string(),
         words::key_button(&KeyButton::OpenChat),
         on_view(weak, |view, window, cx| {
-            press_key_button(view, &KeyButton::OpenChat, window, cx)
+            press_key_button(view, None, &KeyButton::OpenChat, window, cx)
         }),
     )
 }
@@ -1416,19 +1732,93 @@ fn key_buttons(
     view: &SettingsView,
     weak: &WeakEntity<SettingsView>,
     selector: &str,
+    line: Option<usize>,
     pressable: Vec<(usize, KeyButton)>,
 ) -> Div {
+    let t = view.tokens;
     let mut buttons = div().flex().flex_wrap().items_center().gap(px(8.0));
     for (at, pressed) in pressable {
         let label = words::key_button(&pressed);
-        buttons = buttons.child(button(
-            view,
-            format!("{selector}-button-{at}"),
-            label,
-            on_view(weak, move |view, window, cx| press_key_button(view, &pressed, window, cx)),
-        ));
+        let armed_label = match &pressed {
+            KeyButton::ReplaceInstead { old, .. } => Some(words::confirm_replace(old)),
+            _ => None,
+        };
+        buttons = match armed_label {
+            Some(armed_label) => {
+                let key = format!("ai-replace-instead-{}", line.unwrap_or(0));
+                let armed = view.is_action_armed(&key);
+                let arm = key.clone();
+                buttons.child(
+                    div()
+                        .flex_none()
+                        .debug_selector({
+                            let key = key.clone();
+                            move || key
+                        })
+                        .child(confirm_button(
+                            SharedString::from(key),
+                            label,
+                            armed_label,
+                            armed,
+                            &t,
+                            on_view(weak, move |view, window, cx| {
+                                if view.confirm_or_arm(&arm, cx) {
+                                    press_key_button(view, line, &pressed, window, cx);
+                                }
+                            }),
+                        )),
+                )
+            }
+            None => buttons.child(button(
+                view,
+                format!("{selector}-button-{at}"),
+                label,
+                on_view(weak, move |view, window, cx| {
+                    press_key_button(view, line, &pressed, window, cx)
+                }),
+            )),
+        };
     }
     buttons
+}
+
+fn naming_block(view: &SettingsView, provider_id: Option<&str>, at: NamingAt) -> Option<Div> {
+    let t = view.tokens;
+    let naming = view
+        .panels
+        .ai
+        .naming
+        .as_ref()
+        .filter(|naming| naming.at == at && Some(naming.provider_id.as_str()) == provider_id)?;
+    let field = div()
+        .w_full()
+        .max_w(px(NAME_FIELD_WIDTH))
+        .debug_selector(|| "ai-name-field".to_string())
+        .child(text_field(
+            "ai-name-field",
+            &naming.field,
+            false,
+            false,
+            None,
+            None,
+            &t,
+            None,
+        ));
+    Some(
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(NAME_ERROR_GAP))
+            .child(field)
+            .when_some(naming.error.clone(), |this, error| {
+                this.child(name_error(error, &t))
+            }),
+    )
+}
+
+fn name_error(error: SharedString, t: &SettingsTokens) -> Div {
+    quiet(error, t.danger_text).debug_selector(|| "ai-name-error".to_string())
 }
 
 fn verdict_block(view: &mut SettingsView, weak: &WeakEntity<SettingsView>, first: usize) -> Option<Div> {
@@ -1451,7 +1841,7 @@ fn verdict_block(view: &mut SettingsView, weak: &WeakEntity<SettingsView>, first
         .filter(|(_, pressed)| !(*pressed == KeyButton::ChooseService && choosing))
         .collect();
     let mut any = !pressable.is_empty();
-    let mut buttons = key_buttons(view, weak, "ai-verdict", pressable);
+    let mut buttons = key_buttons(view, weak, "ai-verdict", None, pressable);
     if choosing {
         for service in Service::KEYED {
             any = true;
@@ -1475,6 +1865,9 @@ fn verdict_block(view: &mut SettingsView, weak: &WeakEntity<SettingsView>, first
     if any {
         view.panels.ai.verdict_first_control = Some(first);
         block = block.child(buttons);
+    }
+    if let Some(naming) = naming_block(view, check.provider_id.as_deref(), NamingAt::Verdict) {
+        block = block.child(naming);
     }
     Some(block)
 }
@@ -1546,6 +1939,58 @@ fn key_card(
     let again_id = id.clone();
     let remove_id = id.clone();
     let remove_arm = remove_key_name.clone();
+    let naming = view
+        .panels
+        .ai
+        .naming
+        .as_ref()
+        .filter(|naming| naming.at == NamingAt::Card && naming.provider_id == id)
+        .map(|naming| (naming.field.clone(), naming.error.clone()));
+    let title = match &naming {
+        Some((field, _)) => div().flex_1().min_w_0().child(
+            div()
+                .w_full()
+                .max_w(px(NAME_FIELD_WIDTH))
+                .debug_selector(|| "ai-name-field".to_string())
+                .child(text_field(
+                    "ai-name-field",
+                    field,
+                    false,
+                    false,
+                    None,
+                    None,
+                    &t,
+                    None,
+                )),
+        ),
+        None => div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(TITLE_TEXT))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.text_primary)
+            .truncate()
+            .child(card.name.clone()),
+    };
+    let rename = card.nameable.then(|| {
+        let rename_id = id.clone();
+        let label = card.label.clone();
+        button(
+            view,
+            format!("ai-rename-{id}"),
+            RENAME,
+            on_view(weak, move |view, window, cx| {
+                open_naming(
+                    view,
+                    rename_id.clone(),
+                    NamingAt::Card,
+                    label.clone(),
+                    window,
+                    cx,
+                )
+            }),
+        )
+    });
     let title_line = div()
         .w_full()
         .flex()
@@ -1557,16 +2002,8 @@ fn key_card(
                 .size(px(MARK_SIZE))
                 .flex_none(),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(TITLE_TEXT))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(t.text_primary)
-                .truncate()
-                .child(card.name.clone()),
-        )
+        .child(title)
+        .children(rename)
         .child(button(
             view,
             format!("ai-check-again-{id}"),
@@ -1604,12 +2041,16 @@ fn key_card(
             let id = id.clone();
             move || format!("ai-card-status-{id}")
         }));
+    let name_error_line = naming
+        .and_then(|(_, error)| error)
+        .map(|error| div().pl(px(MARK_SIZE + MARK_GAP)).child(name_error(error, &t)));
     let header = div()
         .w_full()
         .flex()
         .flex_col()
         .gap(px(2.0))
         .child(title_line)
+        .children(name_error_line)
         .child(place_line);
 
     let mut main = div()
@@ -1865,9 +2306,8 @@ fn model_row(
     let set = {
         let id = provider_id.to_string();
         let model = offer.id.clone();
-        let name = offer.name.clone();
         on_view(weak, move |view, _, cx| {
-            set_default(view, id.clone(), model.clone(), name.clone(), cx)
+            set_default(view, id.clone(), model.clone(), Said::Row, cx)
         })
     };
     let set = Rc::new(set);
@@ -2254,7 +2694,9 @@ fn spending_section(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> 
     for spent in &spending.by_service {
         let key = format!("ai-reset-{}", spent.provider_id);
         let armed = view.is_action_armed(&key);
-        let provider = spent.provider_id.clone();
+        let accounts: Vec<String> = std::iter::once(spent.provider_id.clone())
+            .chain(spent.also.iter().cloned())
+            .collect();
         let arm = key.clone();
         rows.push(
             div()
@@ -2295,7 +2737,7 @@ fn spending_section(view: &mut SettingsView, cx: &mut Context<SettingsView>) -> 
                                     &t,
                                     on_view(&weak, move |view, _, cx| {
                                         if view.confirm_or_arm(&arm, cx) {
-                                            reset_spending(view, provider.clone(), cx);
+                                            reset_spending(view, accounts.clone(), cx);
                                         }
                                     }),
                                 )),

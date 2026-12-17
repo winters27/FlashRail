@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flashrail_core::ai::catalog::health::{self, HealthInputs};
+use flashrail_core::ai::catalog::naming::Qualifier;
 use flashrail_core::ai::catalog::{
     settings_key, words, Access, FixAction, Group, KeyButton, KeyCard, KeyCheck, KeyFacts,
     ModelOffer, Plan, PlanChoice, Service, ServiceSpend, Spending, SpentWords, Tone, Verdict,
@@ -16,10 +17,11 @@ use flashrail_core::presenter::Look;
 use flashrail_native::ui::launcher::gpui_key_input;
 use flashrail_native::ui::settings::brain::{FakeSettingsBrain, FakeSettingsState, SettingsCall};
 use flashrail_native::ui::settings::events::SettingsChanges;
+use flashrail_native::ui::settings::panels::ai_keys::NamingAt;
 use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
 use flashrail_native::ui::settings::{intercept_settings_keys, FocusZone, SettingsView};
 use flashrail_native::ui::theme::{self, Loaded};
-use gpui::{px, size, Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{px, size, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext};
 use gpui_kit::base::input::{InputEvent, InputState};
 
 struct Ai<'a> {
@@ -277,6 +279,119 @@ impl Ai<'_> {
                 .update(cx, |view, cx| view.navigate_deep_link(&section, window, cx))
         });
         self.draw();
+    }
+
+    fn naming(&self) -> Option<(String, NamingAt, Option<String>)> {
+        self.view.read_with(&*self.cx, |view, _| {
+            view.ai_keys().naming.as_ref().map(|naming| {
+                (
+                    naming.provider_id.clone(),
+                    naming.at,
+                    naming.error.as_ref().map(|error| error.to_string()),
+                )
+            })
+        })
+    }
+
+    fn name_field(&self) -> Entity<InputState> {
+        self.view.read_with(&*self.cx, |view, _| {
+            view.ai_keys()
+                .naming
+                .as_ref()
+                .map(|naming| naming.field.clone())
+                .expect("the name field is open")
+        })
+    }
+
+    fn type_name(&mut self, text: &str) {
+        let field = self.name_field();
+        let text = text.to_string();
+        self.cx
+            .update(|window, cx| field.update(cx, |field, cx| field.replace_all(text, window, cx)));
+        self.draw();
+    }
+
+    fn enter_name(&mut self) {
+        let event = InputEvent::PressEnter {
+            secondary: false,
+            shift: false,
+        };
+        self.cx.update(|window, cx| {
+            self.view
+                .update(cx, |view, cx| view.ai_name_event(&event, window, cx))
+        });
+        self.draw();
+    }
+
+    fn focused(&mut self, field: &Entity<InputState>) -> bool {
+        self.cx
+            .update(|window, cx| field.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn renames(&self) -> Vec<SettingsCall> {
+        self.calls()
+            .into_iter()
+            .filter(|call| matches!(call, SettingsCall::AiRenameKey(..)))
+            .collect()
+    }
+}
+
+const SECOND: &str = "google-1797400000";
+
+fn second_card() -> KeyCard {
+    KeyCard {
+        provider_id: SECOND.to_string(),
+        place: words::key_ending("9fZk"),
+        nameable: true,
+        ..google_card()
+    }
+}
+
+fn two_google_keys(s: &mut FakeSettingsState) {
+    s.prefs
+        .ai
+        .providers
+        .push(provider(SECOND, "gemini-3.8-flash"));
+    let first = KeyCard {
+        nameable: true,
+        ..google_card()
+    };
+    s.ai_cards = vec![first, second_card()];
+}
+
+fn name_second() -> KeyButton {
+    KeyButton::NameKey {
+        provider_id: SECOND.to_string(),
+    }
+}
+
+fn use_second() -> KeyButton {
+    KeyButton::UseForNewChats {
+        provider_id: SECOND.to_string(),
+        model: "gemini-3.8-flash".to_string(),
+        name: words::this_key(),
+        model_name: "Gemini 3.8 Flash".to_string(),
+    }
+}
+
+fn replace_first() -> KeyButton {
+    KeyButton::ReplaceInstead {
+        provider_id: SECOND.to_string(),
+        old_id: "google".to_string(),
+        old: words::key_ending("kkkk"),
+    }
+}
+
+fn beside_check() -> KeyCheck {
+    KeyCheck {
+        words: words::beside(Service::Google, "your key ending kkkk"),
+        provider_id: Some(SECOND.to_string()),
+        tail: "9fZk".to_string(),
+        ..checked(
+            Verdict::Accepted,
+            true,
+            vec![name_second(), use_second(), replace_first()],
+        )
     }
 }
 
@@ -796,7 +911,8 @@ fn use_for_new_chats_sets_the_default_and_says_so(cx: &mut TestAppContext) {
     )));
     assert_eq!(
         ai.check().map(|check| check.words),
-        Some(words::new_chats_now_use("GPT-6 Luna"))
+        Some(words::new_chats_now_use("gpt-6-luna")),
+        "the words are the ones the core answered with"
     );
 }
 
@@ -906,4 +1022,277 @@ fn tab_leaves_the_paste_field_for_the_verdict(cx: &mut TestAppContext) {
         ai.view.read_with(&*ai.cx, |view, _| view.focus_zone()),
         FocusZone::Panel(first)
     );
+}
+
+#[gpui::test]
+fn naming_a_second_key(cx: &mut TestAppContext) {
+    let mut ai = open(cx, two_google_keys);
+    ai.queue(beside_check());
+    ai.insert(&google_key());
+    assert_eq!(ai.naming(), None);
+
+    ai.click("ai-verdict-button-0");
+    assert_eq!(
+        ai.naming().map(|(id, at, _)| (id, at)),
+        Some((SECOND.to_string(), NamingAt::Verdict))
+    );
+    let field = ai.name_field();
+    assert!(ai.focused(&field), "the name field opens focused");
+    let line = ai.cx.debug_bounds("ai-verdict").expect("the verdict is drawn");
+    let drawn = ai
+        .cx
+        .debug_bounds("ai-name-field")
+        .expect("the name field is drawn");
+    assert!(drawn.origin.y > line.origin.y, "the field sits under the verdict");
+
+    ai.type_name("Draft");
+    ai.cx.simulate_keystrokes("escape");
+    ai.draw();
+    assert_eq!(ai.naming(), None, "Escape closes the field");
+    assert!(ai.renames().is_empty(), "Escape saves nothing");
+    let paste = ai.field();
+    assert!(ai.focused(&paste), "focus goes back to the paste field");
+
+    ai.click("ai-verdict-button-0");
+    ai.brain
+        .with_state(|s| s.ai_rename = Some(Err(words::name_taken("Work"))));
+    ai.type_name("Work");
+    ai.enter_name();
+    assert_eq!(
+        ai.renames(),
+        vec![SettingsCall::AiRenameKey(SECOND.into(), "Work".into())]
+    );
+    assert_eq!(
+        ai.naming().and_then(|(_, _, error)| error),
+        Some(words::name_taken("Work")),
+        "the field stays open with the refusal"
+    );
+    assert!(ai.cx.debug_bounds("ai-name-error").is_some());
+
+    ai.brain.with_state(|s| s.ai_rename = None);
+    ai.type_name("Home");
+    ai.enter_name();
+    assert_eq!(ai.naming(), None);
+    let check = ai.check().expect("the verdict stays");
+    assert_eq!(check.words, words::named("Home"));
+    assert_eq!(check.buttons, vec![use_second(), replace_first()]);
+}
+
+#[gpui::test]
+fn naming_a_key_from_an_env_line(cx: &mut TestAppContext) {
+    let mut ai = open(cx, two_google_keys);
+    let name_first = KeyButton::NameKey {
+        provider_id: "google".to_string(),
+    };
+    ai.queue(KeyCheck {
+        words: format!(
+            "{}{}",
+            words::key_ending_lead("kkkk"),
+            words::accepted(Service::Google, "Gemini 3.8 Flash")
+        ),
+        provider_id: Some("google".to_string()),
+        ..checked(Verdict::Accepted, true, vec![name_first.clone()])
+    });
+    ai.queue(KeyCheck {
+        words: format!(
+            "{}{}",
+            words::key_ending_lead("9fZk"),
+            words::beside(Service::Google, "your key ending kkkk")
+        ),
+        ..beside_check()
+    });
+    let text = format!(
+        "GEMINI_API_KEY={} OPENAI_API_KEY={}",
+        google_key(),
+        key_of("sk-", 'y', 51)
+    );
+    ai.insert(&text);
+    assert!(ai.cx.debug_bounds("ai-verdict-1-button-0").is_some());
+    assert!(
+        ai.cx.debug_bounds("ai-replace-instead-1").is_some(),
+        ".env lines offer Replace instead"
+    );
+
+    ai.click("ai-verdict-1-button-0");
+    assert_eq!(
+        ai.naming().map(|(id, at, _)| (id, at)),
+        Some((SECOND.to_string(), NamingAt::Verdict))
+    );
+    let line = ai.cx.debug_bounds("ai-verdict-1").expect("line 1 is drawn");
+    let drawn = ai
+        .cx
+        .debug_bounds("ai-name-field")
+        .expect("the name field is drawn");
+    assert!(drawn.origin.y > line.origin.y, "the field sits under the line it names");
+
+    ai.type_name("Work");
+    ai.enter_name();
+    assert_eq!(
+        ai.renames(),
+        vec![SettingsCall::AiRenameKey(SECOND.into(), "Work".into())]
+    );
+    let checks = ai
+        .view
+        .read_with(&*ai.cx, |view, _| view.ai_keys().checks.clone());
+    assert_eq!(checks[1].words, words::named("Work"));
+    assert_eq!(checks[1].buttons, vec![use_second(), replace_first()]);
+    assert_eq!(checks[0].buttons, vec![name_first], "the other line keeps its button");
+}
+
+#[gpui::test]
+fn rename_shows_where_keys_meet(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |s| {
+        s.prefs
+            .ai
+            .providers
+            .push(provider(SECOND, "gemini-3.8-flash"));
+        s.prefs.ai.providers.push(provider("openai", "gpt-6-luna"));
+        let first = KeyCard {
+            name: "Personal".to_string(),
+            label: "Personal".to_string(),
+            nameable: true,
+            ..google_card()
+        };
+        s.ai_cards = vec![first, second_card(), openai_card()];
+    });
+    assert!(ai.cx.debug_bounds("ai-rename-google").is_some());
+    assert!(ai.cx.debug_bounds("ai-rename-google-1797400000").is_some());
+    assert!(
+        ai.cx.debug_bounds("ai-rename-openai").is_none(),
+        "a key with nothing to tell apart has no Rename"
+    );
+
+    ai.click("ai-rename-google");
+    assert_eq!(
+        ai.naming().map(|(id, at, _)| (id, at)),
+        Some(("google".to_string(), NamingAt::Card))
+    );
+    let field = ai.name_field();
+    let (value, selected) = field.read_with(&*ai.cx, |field, _| {
+        (field.value().to_string(), field.selected_range())
+    });
+    assert_eq!(value, "Personal");
+    assert_eq!(selected, 0..value.len(), "the name opens selected");
+    assert!(ai.focused(&field), "the name field opens focused");
+    assert!(ai.cx.debug_bounds("ai-name-field").is_some());
+
+    ai.enter_name();
+    assert_eq!(ai.naming(), None, "Enter on the unchanged name closes it");
+    assert!(ai.renames().is_empty(), "an unchanged name is not sent");
+
+    ai.click("ai-rename-google-1797400000");
+    let field = ai.name_field();
+    assert_eq!(
+        field.read_with(&*ai.cx, |field, _| field.value().to_string()),
+        ""
+    );
+    ai.type_name("Work");
+    ai.enter_name();
+    assert_eq!(
+        ai.renames(),
+        vec![SettingsCall::AiRenameKey(SECOND.into(), "Work".into())]
+    );
+    assert_eq!(ai.naming(), None);
+    assert_eq!(
+        ai.view
+            .read_with(&*ai.cx, |view, _| view.ai_keys().note.clone()),
+        Some(words::named("Work"))
+    );
+}
+
+#[gpui::test]
+fn replace_instead_asks_once_then_replaces(cx: &mut TestAppContext) {
+    let mut ai = open(cx, two_google_keys);
+    let said = words::replaced("your key ending kkkk");
+    ai.brain
+        .with_state(|s| s.ai_replace = Some(Ok(said.clone())));
+    ai.queue(beside_check());
+    ai.insert(&google_key());
+    let rest = ai
+        .cx
+        .debug_bounds("ai-replace-instead-0")
+        .expect("Replace instead is drawn");
+
+    ai.click("ai-replace-instead-0");
+    assert!(
+        !ai.calls()
+            .iter()
+            .any(|call| matches!(call, SettingsCall::AiReplaceKey(..))),
+        "the first press only asks"
+    );
+    let armed = ai
+        .cx
+        .debug_bounds("ai-replace-instead-0")
+        .expect("the armed button is drawn");
+    assert_eq!(rest.origin.x, armed.origin.x, "the button's left edge stays");
+
+    ai.click("ai-replace-instead-0");
+    assert!(ai
+        .calls()
+        .contains(&SettingsCall::AiReplaceKey(SECOND.into(), "google".into())));
+    let check = ai.check().expect("the verdict stays");
+    assert_eq!(check.words, said);
+    assert!(check.buttons.is_empty());
+    let paste = ai.field();
+    assert!(ai.focused(&paste), "the paste field has focus");
+}
+
+#[gpui::test]
+fn use_for_new_chats_takes_the_cores_words(cx: &mut TestAppContext) {
+    let mut ai = open(cx, two_google_keys);
+    let said = words::new_chats_now_use(&words::model_on_key(
+        "Gemini 3.8 Flash",
+        Some(&Qualifier::Named("Work".into())),
+    ));
+    ai.brain
+        .with_state(|s| s.ai_default = Some(Ok(said.clone())));
+    ai.queue(beside_check());
+    ai.insert(&google_key());
+
+    ai.click("ai-verdict-button-1");
+    assert!(ai.calls().contains(&SettingsCall::AiSetDefault(
+        SECOND.into(),
+        "gemini-3.8-flash".into()
+    )));
+    let check = ai.check().expect("the verdict stays");
+    assert_eq!(check.words, said);
+    assert_eq!(check.buttons, vec![name_second(), replace_first()]);
+}
+
+#[gpui::test]
+fn reset_covers_every_removed_key(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |s| {
+        s.ai_spending.by_service = vec![ServiceSpend {
+            provider_id: SECOND.to_string(),
+            name: words::removed_keys(Service::Google.name(), 2),
+            this_month: SpentWords::default(),
+            answers_this_month: 2,
+            also: vec!["google-1797500000".to_string()],
+        }];
+    });
+    let resets = |ai: &Ai| -> Vec<SettingsCall> {
+        ai.calls()
+            .into_iter()
+            .filter(|call| matches!(call, SettingsCall::AiUsageReset(..)))
+            .collect()
+    };
+    let reads = |ai: &Ai| {
+        ai.calls()
+            .iter()
+            .filter(|call| **call == SettingsCall::AiSpending)
+            .count()
+    };
+    ai.click("ai-reset-google-1797400000");
+    assert!(resets(&ai).is_empty(), "the first press only asks");
+    let before = reads(&ai);
+
+    ai.click("ai-reset-google-1797400000");
+    assert_eq!(
+        resets(&ai),
+        vec![
+            SettingsCall::AiUsageReset(SECOND.into()),
+            SettingsCall::AiUsageReset("google-1797500000".into()),
+        ]
+    );
+    assert_eq!(reads(&ai) - before, 1, "spending is read once after");
 }

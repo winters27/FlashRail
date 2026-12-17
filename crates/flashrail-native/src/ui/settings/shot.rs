@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flashrail_core::ai::catalog::naming;
 use flashrail_core::ai::catalog::offers::{self, OfferInputs};
 use flashrail_core::ai::catalog::{
-    plans, words, KeyButton, KeyCard, KeyCheck, KeyFacts, ListedModel, Listing, Plan, PlanSource,
-    Service, ServiceSpend, Spending, Tone, Verdict,
+    plans, recognize, words, KeyButton, KeyCard, KeyCheck, KeyFacts, ListedModel, Listing, Plan,
+    PlanSource, Service, ServiceSpend, Spending, Tone, Verdict,
 };
 use flashrail_core::ai::chat::Spent;
 use flashrail_core::ai::provider::{Provider, Wire};
@@ -43,7 +44,7 @@ use crate::ui::drain::{place_window_between_updates, show_window_between_updates
 use crate::ui::guard::polled;
 use crate::ui::settings::brain::FakeSettingsBrain;
 use crate::ui::settings::onboarding::{self, Step};
-use crate::ui::settings::panels::ai_keys::{Checking, Run};
+use crate::ui::settings::panels::ai_keys::{self, Checking, NamingAt, Run};
 use crate::ui::settings::search::{PanelId, RowAnchor};
 use crate::ui::settings::{open_settings_window, FocusZone, SettingsView};
 use crate::ui::theme;
@@ -618,7 +619,7 @@ const SHOTS: &[ShotSpec] = &[
     ai_shot("41_ai_checking_dark", Theme::Spectral, None),
     ai_shot("42_ai_google_unknown_plan_dark", Theme::Spectral, None),
     ai_shot("43_ai_need_service_dark", Theme::Spectral, None),
-    ai_shot("44_ai_replace_ask_dark", Theme::Spectral, None),
+    ai_shot("44_ai_second_key_dark", Theme::Spectral, None),
     ai_shot("45_ai_free_plan_dark", Theme::Spectral, None),
     ai_shot("46_ai_billed_dark", Theme::Spectral, None),
     ai_shot("47_ai_three_keys_dark", Theme::Spectral, Some(RowAnchor::AiProvider)),
@@ -629,6 +630,13 @@ const SHOTS: &[ShotSpec] = &[
     ai_shot("52_ai_refused_dark", Theme::Spectral, None),
     ai_shot("53_ai_still_checking_dark", Theme::Spectral, None),
     ai_shot("54_ai_custom_form_dark", Theme::Spectral, Some(RowAnchor::AiKey)),
+    ai_shot("55_ai_naming_dark", Theme::Spectral, None),
+    ai_shot("56_ai_two_keys_named_dark", Theme::Spectral, Some(RowAnchor::AiProvider)),
+    ai_shot("57_ai_name_taken_dark", Theme::Spectral, None),
+    ai_shot("58_ai_two_keys_spending_dark", Theme::Spectral, Some(RowAnchor::AiSpending)),
+    ai_shot("59_ai_refilled_dark", Theme::Spectral, None),
+    ai_shot("60_ai_card_rename_dark", Theme::Spectral, Some(RowAnchor::AiProvider)),
+    ai_shot("61_ai_two_keys_light", Theme::FrostLight, Some(RowAnchor::AiProvider)),
 ];
 
 const fn ai_shot(name: &'static str, theme: Theme, anchor: Option<RowAnchor>) -> ShotSpec {
@@ -1405,6 +1413,127 @@ fn google_preview(plan: Plan) -> (Provider, KeyCard) {
     (google, card)
 }
 
+const SECOND_GOOGLE: &str = "google-1797400000";
+const SECOND_TAIL: &str = "9fZk";
+
+/// A Google key's card with the title, label, place and Rename the core gives it among `providers`.
+fn named_google_card(provider: &Provider, providers: &[Provider]) -> KeyCard {
+    let mut card = preview_card(provider, Service::Google, GOOGLE_LISTED, Some(Plan::Unknown));
+    let name = naming::key_name(provider, providers);
+    let named = naming::is_named(provider);
+    if named {
+        card.place = words::service_and_key(
+            &naming::default_name(Service::Google),
+            &recognize::tail(&provider.api_key),
+        );
+    }
+    card.nameable = named || name.qualifier.is_some();
+    card.name = name.title;
+    card.label = name.label;
+    card
+}
+
+/// Two preview Google keys, each named as given, with their cards.
+fn two_google_keys(first: Option<&str>, second: Option<&str>) -> (Vec<Provider>, Vec<KeyCard>) {
+    let (mut personal, _) = google_preview(Plan::Unknown);
+    let mut work = preview_provider(
+        "google",
+        preview_key_ending("AIza", 'w', 39, SECOND_TAIL),
+        "gemini-3.8-flash",
+    );
+    work.id = SECOND_GOOGLE.to_string();
+    if let Some(name) = first {
+        personal.name = name.to_string();
+    }
+    if let Some(name) = second {
+        work.name = name.to_string();
+    }
+    let providers = vec![personal, work];
+    let cards = providers
+        .iter()
+        .map(|provider| named_google_card(provider, &providers))
+        .collect();
+    (providers, cards)
+}
+
+/// The verdict the core gives the second Google key once it sits beside the first.
+fn beside_preview(providers: &[Provider]) -> KeyCheck {
+    let names = naming::key_names(providers);
+    let first = &names["google"];
+    KeyCheck {
+        service: Some(Service::Google),
+        verdict: Verdict::Accepted,
+        words: words::beside(Service::Google, &first.mention),
+        saved: true,
+        provider_id: Some(SECOND_GOOGLE.to_string()),
+        tail: SECOND_TAIL.to_string(),
+        buttons: vec![
+            KeyButton::NameKey {
+                provider_id: SECOND_GOOGLE.to_string(),
+            },
+            KeyButton::UseForNewChats {
+                provider_id: SECOND_GOOGLE.to_string(),
+                model: "gemini-3.8-flash".to_string(),
+                name: words::this_key(),
+                model_name: "Gemini 3.8 Flash".to_string(),
+            },
+            KeyButton::ReplaceInstead {
+                provider_id: SECOND_GOOGLE.to_string(),
+                old_id: "google".to_string(),
+                old: first.key.clone(),
+            },
+        ],
+        ..KeyCheck::default()
+    }
+}
+
+/// Spending split by key: each key on its own row, and two removed keys sharing one.
+fn two_keys_spending(providers: &[Provider]) -> Spending {
+    let names = naming::key_names(providers);
+    let personal = Spent {
+        answers: 31,
+        free_plan: 31,
+        maybe: Some(0.16),
+        ..Spent::default()
+    };
+    let work = Spent {
+        answers: 9,
+        cost: Some(0.21),
+        ..Spent::default()
+    };
+    let removed = Spent {
+        answers: 4,
+        cost: Some(0.05),
+        ..Spent::default()
+    };
+    let mut month = personal.clone();
+    month.merge(&work);
+    month.merge(&removed);
+    let row = |provider_id: &str, name: String, spent: &Spent, also: Vec<String>| ServiceSpend {
+        provider_id: provider_id.to_string(),
+        name,
+        this_month: words::spent(spent),
+        answers_this_month: spent.answers,
+        also,
+    };
+    Spending {
+        this_month: words::spent(&month),
+        all_time: words::spent(&month),
+        rail_foot: words::this_month(&month),
+        by_service: vec![
+            row("google", names["google"].full.clone(), &personal, Vec::new()),
+            row(SECOND_GOOGLE, names[SECOND_GOOGLE].full.clone(), &work, Vec::new()),
+            row(
+                "google-1797300000",
+                words::removed_keys(&naming::default_name(Service::Google), 2),
+                &removed,
+                vec!["google-1797350000".to_string()],
+            ),
+        ],
+        checked: words::checked(plans::oldest_checked(), flashrail_core::dates::today()),
+    }
+}
+
 fn spending_preview() -> Spending {
     let google = Spent {
         answers: 31,
@@ -1452,8 +1581,23 @@ fn spending_preview() -> Spending {
 /// Puts the keys an AI shot shows into the fake brain and the view's preferences.
 fn seed_ai_shot(brain: &FakeSettingsBrain, view: &mut SettingsView, shot: &str) {
     let unknown = google_preview(Plan::Unknown);
+    let mut two_keys = false;
     let (providers, cards) = if shot.contains("_empty_") || shot.contains("_checking_") {
         (Vec::new(), Vec::new())
+    } else if shot.contains("_second_key_") || shot.contains("_naming_") {
+        two_keys = true;
+        two_google_keys(None, None)
+    } else if shot.contains("_name_taken_") {
+        two_keys = true;
+        two_google_keys(Some("Work"), None)
+    } else if shot.contains("_two_keys_") || shot.contains("_card_rename_") {
+        two_keys = true;
+        two_google_keys(None, Some("Work"))
+    } else if shot.contains("_refilled_") {
+        let (mut google, _) = google_preview(Plan::Unknown);
+        google.api_key = preview_key_ending("AIza", 'w', 39, SECOND_TAIL);
+        let card = named_google_card(&google, std::slice::from_ref(&google));
+        (vec![google], vec![card])
     } else if shot.contains("_free_plan_") {
         let (google, card) = google_preview(Plan::Free {
             since: now_seconds(),
@@ -1484,6 +1628,8 @@ fn seed_ai_shot(brain: &FakeSettingsBrain, view: &mut SettingsView, shot: &str) 
     };
     let spending = if cards.is_empty() {
         Spending::default()
+    } else if two_keys {
+        two_keys_spending(&providers)
     } else {
         spending_preview()
     };
@@ -1502,6 +1648,7 @@ fn seed_ai_shot(brain: &FakeSettingsBrain, view: &mut SettingsView, shot: &str) 
     state.choosing_service = false;
     state.custom_open = false;
     state.note = None;
+    state.naming = None;
     state.open.clear();
 }
 
@@ -1515,11 +1662,12 @@ fn ai_shot_state(
     let google_key = google_preview_key();
     let pasted = if shot.contains("_checking_") || shot.contains("_refused_") {
         google_key.clone()
-    } else if shot.contains("_need_service_") || shot.contains("_replace_") {
+    } else if shot.contains("_need_service_") {
         preview_key("", 'z', 44)
     } else {
         String::new()
     };
+    let providers = view.prefs.ai.providers.clone();
     let state = &mut view.panels.ai;
     state
         .paste
@@ -1543,22 +1691,22 @@ fn ai_shot_state(
             ..KeyCheck::default()
         });
         state.choosing_service = true;
-    } else if shot.contains("_replace_") {
-        let beside = "google-1797400000".to_string();
+    } else if shot.contains("_second_key_")
+        || shot.contains("_naming_")
+        || shot.contains("_name_taken_")
+    {
+        state.check = Some(beside_preview(&providers));
+    } else if shot.contains("_refilled_") {
+        let (old, _) = google_preview(Plan::Unknown);
+        let mention = naming::key_name(&old, std::slice::from_ref(&old)).mention;
         state.check = Some(KeyCheck {
             service: Some(Service::Google),
             verdict: Verdict::Accepted,
-            words: words::beside(Service::Google, &format!("your {}", words::key_ending(GOOGLE_TAIL))),
+            words: words::refilled(Service::Google, &mention),
             saved: true,
-            provider_id: Some(beside.clone()),
-            buttons: vec![
-                KeyButton::NameKey { provider_id: beside.clone() },
-                KeyButton::ReplaceInstead {
-                    provider_id: beside,
-                    old_id: "google".into(),
-                    old: words::key_ending(GOOGLE_TAIL),
-                },
-            ],
+            provider_id: Some(old.id.clone()),
+            tail: SECOND_TAIL.to_string(),
+            buttons: vec![KeyButton::OpenChat],
             ..KeyCheck::default()
         });
     } else if shot.contains("_refused_") {
@@ -1588,6 +1736,33 @@ fn ai_shot_state(
         state.custom_address.update(cx, |field, cx| {
             field.set_value("https://ai.example.com/v1", window, cx)
         });
+    }
+    if shot.contains("_naming_") || shot.contains("_name_taken_") {
+        ai_keys::open_naming(
+            view,
+            SECOND_GOOGLE.to_string(),
+            NamingAt::Verdict,
+            String::new(),
+            window,
+            cx,
+        );
+        if let Some(naming) = view.panels.ai.naming.as_mut() {
+            naming
+                .field
+                .update(cx, |field, cx| field.set_value("Work", window, cx));
+            if shot.contains("_name_taken_") {
+                naming.error = Some(words::name_taken("Work").into());
+            }
+        }
+    } else if shot.contains("_card_rename_") {
+        ai_keys::open_naming(
+            view,
+            SECOND_GOOGLE.to_string(),
+            NamingAt::Card,
+            "Work".to_string(),
+            window,
+            cx,
+        );
     }
     cx.notify();
 }
