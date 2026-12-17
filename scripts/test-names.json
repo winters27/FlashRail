@@ -2841,12 +2841,10 @@
         "catalog::tests::what_a_lost_watch_costs_here",
         "dictation::capture::tests::probe_records_two_seconds",
         "dictation::capture::tests::probe_reports_device_formats",
-        "dictation::cohere::tests::probe_transcribes_a_real_clip",
         "dictation::engine::tests::a_download_that_fails_its_digest_leaves_nothing_behind",
         "dictation::engine::tests::installs_upstreams_current_release",
         "dictation::engine::tests::probe_accepts_a_real_build",
         "dictation::hotkey::tests::probe_hook_reports_actions",
-        "dictation::parakeet::tests::probe_transcribes_a_real_clip",
         "dictation::server::tests::spawn_parks_a_server_for_an_external_kill",
         "dictation::server::tests::spawn_serves_a_transcription",
         "dictation::transcriber::tests::probe_transcribes_a_live_recording",
@@ -3797,6 +3795,7 @@
         "commands::search::tests::a_tab_the_browser_would_not_name_still_writes_a_row",
         "commands::search::tests::a_vouch_for_an_address_gives_up_at_its_bound",
         "commands::search::tests::an_empty_list_is_just_the_suggestions",
+        "commands::search::tests::drive_records_expose_fixed_and_usb_mounts_and_skip_network",
         "commands::search::tests::everything_strong_means_the_suggestions_go_last",
         "commands::search::tests::neither_list_is_reordered_within_itself",
         "commands::search::tests::nothing_is_lost_whatever_the_mix",
@@ -3982,11 +3981,6 @@
         "dictation::capture::tests::the_meter_rises_faster_than_it_falls",
         "dictation::capture::tests::the_meter_rises_toward_a_louder_sound_without_snapping_to_it",
         "dictation::capture::tests::the_meter_settles_at_a_sustained_level",
-        "dictation::cohere::tests::a_short_clip_with_no_language_set_uses_the_display_language",
-        "dictation::cohere::tests::decoding_drops_control_tokens_and_joins_bytes_and_pieces",
-        "dictation::cohere::tests::features_match_the_transformers_js_extractor",
-        "dictation::cohere::tests::short_audio_is_one_clip_and_long_audio_is_cut_in_its_quiet_gap",
-        "dictation::cohere::tests::the_prompt_starts_with_the_decoder_start_token",
         "dictation::context::tests::a_lower_case_executable_name_is_capitalised",
         "dictation::context::tests::a_name_that_already_has_capitals_is_left_alone",
         "dictation::context::tests::a_path_becomes_the_bare_program_name",
@@ -4089,6 +4083,7 @@
         "dictation::hotkey::tests::the_chord_starts_listening",
         "dictation::hotkey::tests::the_key_without_its_modifiers_does_nothing",
         "dictation::hotkey::tests::the_trigger_never_reaches_the_focused_app",
+        "dictation::models::tests::keep_warm_defaults_to_thirty_seconds_omits_default_and_round_trips_others",
         "dictation::panel::tests::status_serializes_to_what_the_route_matches_on",
         "dictation::provider::tests::a_bare_host_gains_the_version_segment",
         "dictation::provider::tests::a_multi_digit_version_counts_as_a_version",
@@ -4126,8 +4121,10 @@
         "dictation::resample::tests::preserves_the_level_of_a_speech_band_tone",
         "dictation::resample::tests::preserves_the_pitch_of_a_speech_band_tone",
         "dictation::resample::tests::rejects_a_zero_source_rate",
-        "dictation::resident::tests::a_panic_holding_the_model_lets_it_go_and_frees_the_slot",
-        "dictation::resident::tests::a_second_model_loads_only_after_the_first_is_gone",
+        "dictation::resident::tests::client_framing_round_trips_requests_samples_and_responses",
+        "dictation::resident::tests::generation_checked_idle_timeout_ignores_stale_sleepers",
+        "dictation::resident::tests::poisoned_worker_slot_is_cleared_and_recovered",
+        "dictation::resident::tests::resident_defaults_to_thirty_seconds_and_zero_warm_skips_preload",
         "dictation::server::tests::a_different_model_forces_a_restart",
         "dictation::server::tests::a_free_port_is_a_real_one_we_could_bind",
         "dictation::server::tests::a_fresh_server_reports_nothing_running",
@@ -4638,6 +4635,7 @@
         "launcher::elsewhere::tests::the_footer_names_what_enter_does_on_each_browser_row",
         "launcher::elsewhere::tests::the_offers_come_address_path_then_the_web_search_last",
         "launcher::elsewhere::tests::the_public_suffix_list_is_the_one_vendored",
+        "launcher::elsewhere::tests::typed_drive_paths_path_files_and_mounted_drives_outrank_web_search",
         "launcher::enter::tests::a_summon_names_what_the_native_launcher_does_not_draw",
         "launcher::focus::tests::a_card_that_is_gone_gives_the_focus_back",
         "launcher::focus::tests::a_focused_card_takes_enter_actions_and_its_chords",
@@ -7537,6 +7535,23 @@
         "tiled_halves_leave_no_gap_between_them_on_screen"
       ]
     },
+    "flashrail-dictation/lib/flashrail_dictation": {
+      "ignored": [
+        "cohere::tests::probe_transcribes_a_real_clip",
+        "parakeet::tests::probe_transcribes_a_real_clip"
+      ],
+      "run": [
+        "cohere::tests::a_short_clip_with_no_language_set_uses_the_display_language",
+        "cohere::tests::decoding_drops_control_tokens_and_joins_bytes_and_pieces",
+        "cohere::tests::features_match_the_transformers_js_extractor",
+        "cohere::tests::short_audio_is_one_clip_and_long_audio_is_cut_in_its_quiet_gap",
+        "cohere::tests::the_prompt_starts_with_the_decoder_start_token",
+        "protocol::tests::mismatched_sample_count_is_refused",
+        "protocol::tests::request_and_response_frames_round_trip",
+        "worker::tests::worker_exits_cleanly_on_stdin_eof",
+        "worker::tests::worker_replaces_slot_drops_previous_first_and_exits_on_quit"
+      ]
+    },
     "flashrail-index/lib/flashrail_index": {
       "ignored": [],
       "run": [
@@ -8653,6 +8668,7 @@
         "ui::settings::onboarding::tests::the_opening_comes_in_from_the_light_down_to_the_buttons",
         "ui::settings::onboarding::tests::the_steps_run_in_order_and_end",
         "ui::settings::onboarding::tests::with_motion_off_every_part_is_there_at_once",
+        "ui::settings::panels::dictation::tests::keep_warm_stops_readouts_and_disclaimers_match_contract",
         "ui::settings::panels::dictation::tests::the_bar_only_moves_forward_through_files_the_check_and_the_load",
         "ui::settings::panels::dictation::tests::the_line_says_how_far_how_fast_and_how_long",
         "ui::settings::panels::dictation::tests::time_left_rounds_to_steps_that_hold_still",
@@ -9103,6 +9119,7 @@
         "question::the_footer_says_tab_choose_and_enter_with_the_focused_word",
         "question::typed_letters_leave_the_field_and_the_answer_unchanged",
         "rail::an_empty_rail_says_nothing_has_been_asked",
+        "rail::narrow_ai_chat_caps_who_pill_inside_main_pane",
         "rail::the_bar_names_the_open_conversation",
         "rail::the_bin_forgets_on_its_second_press_and_lets_go_of_the_first",
         "rail::the_rail_groups_by_calendar_day",
@@ -9112,6 +9129,7 @@
         "route::the_settings_chord_names_the_settings",
         "scrollbar::a_press_on_the_track_pages_toward_it",
         "scrollbar::the_thumb_drags_the_list",
+        "settings_advanced_panels::dictation_keep_warm_slider_renders_steps_and_hides_for_cloud",
         "settings_advanced_panels::dictation_more_engines_hides_cloud_and_whisper_until_asked_or_in_use",
         "settings_advanced_panels::installing_a_model_draws_on_its_card_and_ends_cleanly_every_way",
         "settings_advanced_panels::w94_all_nine_power_and_system_panels_render_cleanly_at_wide_and_narrow_widths",
@@ -10750,6 +10768,51 @@
       "binary": "flashrail-core/test/core",
       "name": "calls::commands::ai_keys::replacing_asks_only_after_the_new_key_is_accepted",
       "reason": "a second key of a service now saves beside the first instead of asking AskReplace; the refused-key case moved to a_second_key_of_a_service_is_kept_beside_the_first"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "dictation::cohere::tests::a_short_clip_with_no_language_set_uses_the_display_language",
+      "reason": "moved in-process dictation ONNX tests from flashrail-core to flashrail-dictation worker crate"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "dictation::cohere::tests::decoding_drops_control_tokens_and_joins_bytes_and_pieces",
+      "reason": "moved in-process dictation ONNX tests from flashrail-core to flashrail-dictation worker crate"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "dictation::cohere::tests::features_match_the_transformers_js_extractor",
+      "reason": "moved in-process dictation ONNX tests from flashrail-core to flashrail-dictation worker crate"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "dictation::cohere::tests::short_audio_is_one_clip_and_long_audio_is_cut_in_its_quiet_gap",
+      "reason": "moved in-process dictation ONNX tests from flashrail-core to flashrail-dictation worker crate"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "dictation::cohere::tests::the_prompt_starts_with_the_decoder_start_token",
+      "reason": "moved in-process dictation ONNX tests from flashrail-core to flashrail-dictation worker crate"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "dictation::resident::tests::a_panic_holding_the_model_lets_it_go_and_frees_the_slot",
+      "reason": "moved in-process dictation ONNX tests from flashrail-core to flashrail-dictation worker crate"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "dictation::resident::tests::a_second_model_loads_only_after_the_first_is_gone",
+      "reason": "moved in-process dictation ONNX tests from flashrail-core to flashrail-dictation worker crate"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "dictation::cohere::tests::probe_transcribes_a_real_clip",
+      "reason": "moved in-process dictation ONNX tests from flashrail-core to flashrail-dictation worker crate"
+    },
+    {
+      "binary": "flashrail-core/lib/flashrail_core",
+      "name": "dictation::parakeet::tests::probe_transcribes_a_real_clip",
+      "reason": "moved in-process dictation ONNX tests from flashrail-core to flashrail-dictation worker crate"
     }
   ]
 }
