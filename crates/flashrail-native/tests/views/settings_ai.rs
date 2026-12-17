@@ -83,6 +83,8 @@ fn card(id: &str, service: Service, offers: Vec<ModelOffer>, plan: Option<Plan>)
         default_model: None,
         notice: None,
         offers,
+        label: String::new(),
+        nameable: false,
     }
 }
 
@@ -143,6 +145,7 @@ fn spending(said: &str) -> Spending {
                 long: said.to_string(),
             },
             answers_this_month: 3,
+            also: Vec::new(),
         }],
         checked: String::new(),
     }
@@ -247,11 +250,11 @@ impl Ai<'_> {
         self.brain.calls()
     }
 
-    fn checks_sent(&self) -> Vec<(String, Option<Service>, bool)> {
+    fn checks_sent(&self) -> Vec<(String, Option<Service>)> {
         self.calls()
             .into_iter()
             .filter_map(|call| match call {
-                SettingsCall::AiAddKey(text, service, replace) => Some((text, service, replace)),
+                SettingsCall::AiAddKey(text, service) => Some((text, service)),
                 _ => None,
             })
             .collect()
@@ -286,7 +289,7 @@ fn pasting_a_key_checks_once_and_shows_the_verdict(cx: &mut TestAppContext) {
     });
     let key = google_key();
     ai.insert(&key);
-    assert_eq!(ai.checks_sent(), vec![(key, None, false)]);
+    assert_eq!(ai.checks_sent(), vec![(key, None)]);
     assert_eq!(
         ai.check().map(|check| check.words),
         Some(words::accepted(Service::Google, "Gemini 3.8 Flash"))
@@ -336,7 +339,7 @@ fn a_refused_key_stays_selected_with_check_again(cx: &mut TestAppContext) {
     ai.click("ai-verdict-button-0");
     assert_eq!(
         ai.checks_sent(),
-        vec![(key.clone(), None, false), (key, None, false)],
+        vec![(key.clone(), None), (key, None)],
         "Check again runs the same text again"
     );
 }
@@ -355,28 +358,8 @@ fn need_service_chips_send_the_chosen_service(cx: &mut TestAppContext) {
     ai.click("ai-service-openai");
     assert_eq!(
         ai.checks_sent().last().cloned(),
-        Some((key, Some(Service::OpenAi), false))
+        Some((key, Some(Service::OpenAi)))
     );
-}
-
-#[gpui::test]
-fn replace_asks_after_acceptance(cx: &mut TestAppContext) {
-    let mut ai = open(cx, |_| {});
-    ai.queue(checked(
-        Verdict::AskReplace,
-        false,
-        vec![KeyButton::Replace, KeyButton::KeepOld],
-    ));
-    ai.queue(checked(Verdict::Accepted, true, vec![KeyButton::OpenChat]));
-    let key = google_key();
-    ai.insert(&key);
-    assert_eq!(ai.check().map(|check| check.verdict), Some(Verdict::AskReplace));
-    ai.click("ai-verdict-button-0");
-    assert_eq!(
-        ai.checks_sent(),
-        vec![(key.clone(), None, false), (key, None, true)]
-    );
-    assert_eq!(ai.field_text(), "");
 }
 
 #[gpui::test]
@@ -802,6 +785,7 @@ fn use_for_new_chats_sets_the_default_and_says_so(cx: &mut TestAppContext) {
             provider_id: "openai".into(),
             model: "gpt-6-luna".into(),
             name: "GPT-6 Luna".into(),
+            model_name: "GPT-6 Luna".into(),
         }],
     ));
     ai.insert(&google_key());

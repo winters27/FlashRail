@@ -58,7 +58,6 @@ pub enum Run {
     Check {
         text: String,
         service: Option<Service>,
-        replace: bool,
     },
     Unchecked {
         text: String,
@@ -299,7 +298,6 @@ fn check_pasted(
         Run::Check {
             text: trimmed,
             service: None,
-            replace: false,
         }
     };
     run(view, next, window, cx);
@@ -334,11 +332,7 @@ pub fn run(view: &mut SettingsView, run: Run, window: &mut Window, cx: &mut Cont
     state.choosing_service = false;
     state.note = None;
     let answer = match run.clone() {
-        Run::Check {
-            text,
-            service,
-            replace,
-        } => one(brain.ai_add_key(text, service, replace)),
+        Run::Check { text, service } => one(brain.ai_add_key(text, service)),
         Run::Unchecked { text, service } => one(brain.ai_add_key_unchecked(text, service)),
         Run::Several { text } => brain.ai_add_keys(text),
         Run::Custom { name, address, key } => one(brain.ai_add_custom(name, address, key)),
@@ -515,26 +509,7 @@ fn press_key_button(
                 run(view, Run::Unchecked { text, service }, window, cx);
             }
         }
-        KeyButton::Replace => {
-            if let Some((text, service)) = pasted {
-                run(
-                    view,
-                    Run::Check {
-                        text,
-                        service,
-                        replace: true,
-                    },
-                    window,
-                    cx,
-                );
-            }
-        }
-        KeyButton::KeepOld => {
-            view.panels.ai.check = None;
-            view.panels.ai.checks.clear();
-            clear_paste(view, window, cx);
-            cx.notify();
-        }
+        KeyButton::NameKey { .. } | KeyButton::ReplaceInstead { .. } => {}
         KeyButton::ChooseService => {
             view.panels.ai.choosing_service = true;
             cx.notify();
@@ -559,6 +534,7 @@ fn press_key_button(
             provider_id,
             model,
             name,
+            ..
         } => set_default(view, provider_id.clone(), model.clone(), name.clone(), cx),
     }
 }
@@ -583,7 +559,6 @@ fn choose_service(
             Run::Check {
                 text,
                 service: Some(service),
-                replace: false,
             },
             window,
             cx,
@@ -633,7 +608,7 @@ fn set_default(
             let cards = brain.ai_keys().await;
             let _ = weak.update(cx, |view, cx| {
                 match res {
-                    Ok(()) => {
+                    Ok(_) => {
                         let state = &mut view.panels.ai;
                         state.checks.clear();
                         state.choosing_service = false;
@@ -980,7 +955,6 @@ fn refused(verdict: Verdict) -> bool {
         Verdict::Accepted
             | Verdict::AcceptedUnlisted
             | Verdict::AlreadyAdded
-            | Verdict::AskReplace
             | Verdict::NeedService
             | Verdict::NotCheckedYet
             | Verdict::Superseded

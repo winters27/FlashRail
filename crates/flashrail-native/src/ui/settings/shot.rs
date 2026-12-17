@@ -1368,6 +1368,8 @@ fn preview_card(
         default_model,
         notice: None,
         offers,
+        label: String::new(),
+        nameable: false,
     }
 }
 
@@ -1433,12 +1435,14 @@ fn spending_preview() -> Spending {
                 name: Service::Google.name().into(),
                 this_month: words::spent(&google),
                 answers_this_month: google.answers,
+                also: Vec::new(),
             },
             ServiceSpend {
                 provider_id: "openai".into(),
                 name: Service::OpenAi.name().into(),
                 this_month: words::spent(&openai),
                 answers_this_month: openai.answers,
+                also: Vec::new(),
             },
         ],
         checked: words::checked(plans::oldest_checked(), flashrail_core::dates::today()),
@@ -1525,7 +1529,6 @@ fn ai_shot_state(
         run: Run::Check {
             text: google_key.clone(),
             service: None,
-            replace: false,
         },
         long,
     };
@@ -1541,11 +1544,21 @@ fn ai_shot_state(
         });
         state.choosing_service = true;
     } else if shot.contains("_replace_") {
+        let beside = "google-1797400000".to_string();
         state.check = Some(KeyCheck {
             service: Some(Service::Google),
-            verdict: Verdict::AskReplace,
-            words: words::ask_replace(Service::Google, GOOGLE_TAIL),
-            buttons: vec![KeyButton::Replace, KeyButton::KeepOld],
+            verdict: Verdict::Accepted,
+            words: words::beside(Service::Google, &format!("your {}", words::key_ending(GOOGLE_TAIL))),
+            saved: true,
+            provider_id: Some(beside.clone()),
+            buttons: vec![
+                KeyButton::NameKey { provider_id: beside.clone() },
+                KeyButton::ReplaceInstead {
+                    provider_id: beside,
+                    old_id: "google".into(),
+                    old: words::key_ending(GOOGLE_TAIL),
+                },
+            ],
             ..KeyCheck::default()
         });
     } else if shot.contains("_refused_") {

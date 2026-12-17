@@ -111,7 +111,6 @@ pub(super) fn standing_banner(standing: &Standing) -> Banner {
 #[derive(Clone, Copy)]
 enum KeyMode {
     Add,
-    Replace,
     Unchecked,
 }
 
@@ -308,18 +307,16 @@ impl AskView {
             }
             Press::AddKeys => self.check_pasted_keys(window, cx),
             Press::StopChecking => self.stop_checking(),
-            Press::Key(KeyButton::Replace) => self.check_pasted(KeyMode::Replace, window, cx),
             Press::Key(KeyButton::SaveAnyway) => self.check_pasted(KeyMode::Unchecked, window, cx),
-            Press::Key(KeyButton::KeepOld) => {
-                if let Some(pasted) = self.pasted.take() {
-                    self.take_key_out(&pasted.screened.key, window, cx);
-                }
-            }
             Press::EditMessage => {
                 select = self.pasted.take().map(|pasted| pasted.screened.key);
             }
             Press::Key(
-                KeyButton::ChooseService | KeyButton::OpenChat | KeyButton::UseForNewChats { .. },
+                KeyButton::ChooseService
+                | KeyButton::OpenChat
+                | KeyButton::UseForNewChats { .. }
+                | KeyButton::NameKey { .. }
+                | KeyButton::ReplaceInstead { .. },
             ) => {}
         }
         if !opens_picker {
@@ -414,8 +411,7 @@ impl AskView {
         let key = pasted.screened.key.clone();
         let service = Some(pasted.screened.service);
         let answer = match mode {
-            KeyMode::Add => self.brain.ai_add_key(key, service, false),
-            KeyMode::Replace => self.brain.ai_add_key(key, service, true),
+            KeyMode::Add => self.brain.ai_add_key(key, service),
             KeyMode::Unchecked => self.brain.ai_add_key_unchecked(key, service),
         };
         self.say_when_slow(round, cx);

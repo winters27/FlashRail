@@ -1102,6 +1102,7 @@ fn health_rows(open: &str) -> Vec<Summary> {
             plan: PlanChoice::Unknown,
             place: String::new(),
             local: false,
+            key: String::new(),
         }),
     })
     .collect()
@@ -1204,6 +1205,7 @@ fn shot_choices(many: bool) -> Choices {
         .map(|offer| Choice {
             provider_id: "google".into(),
             offer,
+            key: String::new(),
         });
     Choices {
         recent: recent.into_iter().collect(),
@@ -1214,6 +1216,8 @@ fn shot_choices(many: bool) -> Choices {
                 tail: "x7Qa".into(),
                 status: "Works".into(),
                 offers: google,
+                label: String::new(),
+                key: String::new(),
             },
             ChoiceGroup {
                 provider_id: "openai".into(),
@@ -1221,6 +1225,8 @@ fn shot_choices(many: bool) -> Choices {
                 tail: "m2Fd".into(),
                 status: "Works".into(),
                 offers: openai,
+                label: String::new(),
+                key: String::new(),
             },
         ],
         footer: words::footer_this_chat(),
@@ -1241,6 +1247,8 @@ fn shot_empty_choices() -> Choices {
                 shot_offer("gpt-5.2", "GPT-5.2", words::key_not_working(), None, false),
                 shot_offer("gpt-5.2-mini", "GPT-5.2 mini", words::key_not_working(), None, false),
             ],
+            label: String::new(),
+            key: String::new(),
         }],
         footer: words::footer_this_chat(),
         empty: Some(words::nothing_pickable()),

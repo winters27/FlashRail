@@ -64,8 +64,11 @@ pub trait AskBrain: Send + Sync + 'static {
     fn ai_choices(&self, conversation: Option<String>) -> Answer<Choices>;
     /// What AI Chat has cost this month and in all.
     fn ai_spending(&self) -> Answer<Spending>;
-    /// Checks a key and saves it when its service accepts it.
-    fn ai_add_key(&self, text: String, service: Option<Service>, replace: bool) -> Answer<KeyCheck>;
+    /// Checks a key and saves it when its service accepts it: first, in place of a refused only
+    /// key, or beside the service's keys.
+    fn ai_add_key(&self, text: String, service: Option<Service>) -> Answer<KeyCheck>;
+    /// Moves the key just added (`new_id`) into `old_id`'s place; answers what to say.
+    fn ai_replace_key(&self, new_id: String, old_id: String) -> Answer<Result<String, String>>;
     /// Saves a key without checking it.
     fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck>;
     /// Checks each key in `text` in turn and saves those their services accept.
@@ -74,8 +77,8 @@ pub trait AskBrain: Send + Sync + 'static {
     fn ai_cancel_key_check(&self);
     /// A surface that shows models opened.
     fn ai_surface_opened(&self, surface: Surface);
-    /// The model new chats and Quick AI use.
-    fn ai_set_default(&self, provider: String, model: String) -> Answer<Result<(), String>>;
+    /// The model new chats and Quick AI use; answers "New chats now use <model>."
+    fn ai_set_default(&self, provider: String, model: String) -> Answer<Result<String, String>>;
 }
 
 /// Real implementation backed by `&'static Core`.
@@ -293,16 +296,25 @@ impl AskBrain for CoreAskBrain {
 
     fn ai_spending(&self) -> Answer<Spending> {
         let core = self.0;
-        let work = core.run(async move { flashrail_core::commands::ai::ai_spending(core) });
+        let work = core.run(flashrail_core::commands::ai::ai_spending(core));
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
     }
 
-    fn ai_add_key(&self, text: String, service: Option<Service>, replace: bool) -> Answer<KeyCheck> {
+    fn ai_add_key(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
         let core = self.0;
-        let work = core.run(flashrail_core::commands::ai::ai_add_key(
-            core, text, service, replace,
-        ));
+        let work = core.run(flashrail_core::commands::ai::ai_add_key(core, text, service));
         Box::pin(async move { work.await.ok().flatten().unwrap_or_else(stopped_check) })
+    }
+
+    fn ai_replace_key(&self, new_id: String, old_id: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_replace_key(core, new_id, old_id));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
     }
 
     fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
@@ -335,7 +347,7 @@ impl AskBrain for CoreAskBrain {
         }));
     }
 
-    fn ai_set_default(&self, provider: String, model: String) -> Answer<Result<(), String>> {
+    fn ai_set_default(&self, provider: String, model: String) -> Answer<Result<String, String>> {
         let core = self.0;
         let work = core.run(flashrail_core::commands::ai::ai_set_default(
             core, provider, model,
@@ -373,9 +385,10 @@ pub enum AskCall {
     Fix(String, String, String),
     Choices(Option<String>),
     Spending,
-    AddKey(String, Option<Service>, bool),
+    AddKey(String, Option<Service>),
     AddKeyUnchecked(String, Option<Service>),
     AddKeys(String),
+    ReplaceKey(String, String),
     CancelKeyCheck,
     SurfaceOpened(Surface),
     SetDefault(String, String),
@@ -397,6 +410,10 @@ pub struct FakeAskBrain {
     pub key_checks: Mutex<Vec<KeyCheck>>,
     /// While set, a key check waits until a message arrives on it or it closes.
     pub key_check_held: Mutex<Option<async_channel::Receiver<()>>>,
+    /// What Replace … instead answers.
+    pub replace_answer: Mutex<Result<String, String>>,
+    /// What setting the default answers; empty answers `words::new_chats_now_use(model)`.
+    pub default_answer: Mutex<Option<Result<String, String>>>,
     pub calls: Mutex<Vec<AskCall>>,
     /// Where a case publishes the AI stream a subscribed view hears, as the core's bus does.
     pub bus: Bus,
@@ -425,6 +442,8 @@ impl Default for FakeAskBrain {
             key_check: Mutex::new(KeyCheck::default()),
             key_checks: Mutex::new(Vec::new()),
             key_check_held: Mutex::new(None),
+            replace_answer: Mutex::new(Ok(String::new())),
+            default_answer: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             bus: Bus::new(),
         }
@@ -479,6 +498,7 @@ impl AskBrain for FakeAskBrain {
             price: r.price,
             why_not: r.why_not.clone(),
             standing: r.standing.clone(),
+            key: r.key.clone(),
         };
         Box::pin(std::future::ready(Ok(cloned)))
     }
@@ -647,9 +667,19 @@ impl AskBrain for FakeAskBrain {
         Box::pin(std::future::ready(spending))
     }
 
-    fn ai_add_key(&self, text: String, service: Option<Service>, replace: bool) -> Answer<KeyCheck> {
-        self.record(AskCall::AddKey(text, service, replace));
+    fn ai_add_key(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
+        self.record(AskCall::AddKey(text, service));
         self.checked()
+    }
+
+    fn ai_replace_key(&self, new_id: String, old_id: String) -> Answer<Result<String, String>> {
+        self.record(AskCall::ReplaceKey(new_id, old_id));
+        let answer = self
+            .replace_answer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(std::future::ready(answer))
     }
 
     fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
@@ -675,8 +705,14 @@ impl AskBrain for FakeAskBrain {
         self.record(AskCall::SurfaceOpened(surface));
     }
 
-    fn ai_set_default(&self, provider: String, model: String) -> Answer<Result<(), String>> {
+    fn ai_set_default(&self, provider: String, model: String) -> Answer<Result<String, String>> {
+        let answer = self
+            .default_answer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or_else(|| Ok(flashrail_core::ai::catalog::words::new_chats_now_use(&model)));
         self.record(AskCall::SetDefault(provider, model));
-        Box::pin(std::future::ready(Ok(())))
+        Box::pin(std::future::ready(answer))
     }
 }

@@ -10,6 +10,7 @@ pub mod facts;
 pub mod health;
 pub mod keys;
 pub mod listing;
+pub mod naming;
 pub mod offers;
 pub mod plans;
 pub mod recognize;
@@ -22,15 +23,32 @@ pub enum Service { Google, OpenAi, Anthropic, Xai, OpenRouter, Local, ClaudeCode
 impl Service {
     pub const KEYED: [Service; 5] = [Service::Google, Service::OpenAi, Service::Anthropic, Service::Xai, Service::OpenRouter];
 
-    /// By wire (ClaudeCode); then the provider id when it is a preset id (google, openai,
-    /// anthropic, xai, openrouter); then the address: `is_on_this_network` -> Local; host
-    /// generativelanguage.googleapis.com -> Google, api.openai.com -> OpenAi, api.anthropic.com ->
-    /// Anthropic, api.x.ai -> Xai, openrouter.ai -> OpenRouter; else Custom.
+    /// The keyed service an id names: a preset id (google, openai, anthropic, xai, openrouter), or
+    /// one of them followed by a hyphen and digits, the id of a further key of that service.
+    pub fn of_id(id: &str) -> Option<Service> {
+        Service::KEYED.into_iter().find(|service| {
+            let Some(preset) = service.preset_id() else {
+                return false;
+            };
+            match id.strip_prefix(preset) {
+                Some("") => true,
+                Some(rest) => rest
+                    .strip_prefix('-')
+                    .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())),
+                None => false,
+            }
+        })
+    }
+
+    /// By wire (ClaudeCode); then the provider id when `of_id` names a service; then the address:
+    /// `is_on_this_network` -> Local; host generativelanguage.googleapis.com -> Google,
+    /// api.openai.com -> OpenAi, api.anthropic.com -> Anthropic, api.x.ai -> Xai, openrouter.ai ->
+    /// OpenRouter; else Custom.
     pub fn of(provider: &Provider) -> Service {
         if provider.wire == crate::ai::provider::Wire::ClaudeCode {
             return Service::ClaudeCode;
         }
-        if let Some(service) = Service::KEYED.into_iter().find(|service| service.preset_id() == Some(provider.id.as_str())) {
+        if let Some(service) = Service::of_id(&provider.id) {
             return service;
         }
         if crate::ai::provider::is_on_this_network(&provider.base_url) {
@@ -201,7 +219,7 @@ pub struct ModelOffer {
 #[serde(rename_all = "camelCase")]
 pub enum Verdict {
     Accepted, AcceptedUnlisted, NotActiveYet, NotAccepted, NoCredit, SpendLimit, NotOffered,
-    Blocked, Unreachable, Unexpected, NotAKey, NeedService, AlreadyAdded, AskReplace,
+    Blocked, Unreachable, Unexpected, NotAKey, NeedService, AlreadyAdded,
     #[default]
     NotCheckedYet,
     Superseded,
@@ -212,12 +230,17 @@ pub enum Verdict {
 pub enum KeyButton {
     CheckAgain,
     SaveAnyway,
-    Replace,
-    KeepOld,
     ChooseService,
     OpenChat,
-    /// Makes the new key's suggestion the model new chats use (`ai_set_default`).
-    UseForNewChats { provider_id: String, model: String, name: String },
+    /// Makes the new key's suggestion the model new chats use (`ai_set_default`). `name` is what the
+    /// button calls it ("Gemini 3.8 Flash", or "this key" beside another key of the service);
+    /// `model_name` is the suggestion's own name.
+    UseForNewChats { provider_id: String, model: String, name: String, model_name: String },
+    /// Opens the name field for the key just added.
+    NameKey { provider_id: String },
+    /// Moves the key just added into `old_id`'s place; `old` is how that key is called
+    /// ("key ending x7Qa", "Personal").
+    ReplaceInstead { provider_id: String, old_id: String, old: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -288,6 +311,10 @@ pub struct KeyCard {
     /// "Your default model was retired. Pick one below for new chats." when it applies.
     pub notice: Option<String>,
     pub offers: Vec<ModelOffer>,
+    /// The name the person gave this key, "" when it has none (what the rename field starts with).
+    pub label: String,
+    /// Whether the card offers Rename: another key of its service is configured, or it is named.
+    pub nameable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,15 +365,29 @@ pub struct Who {
     pub place: String,
     /// The answering model runs on this PC or the network, so its speed is worth showing.
     pub local: bool,
+    /// Which key answers, drawn after the model when another key of its service is configured:
+    /// "Work", "key ending x7Qa"; "" otherwise.
+    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChoiceGroup { pub provider_id: String, pub name: String, pub tail: String, pub status: String, pub offers: Vec<ModelOffer> }
+pub struct ChoiceGroup {
+    pub provider_id: String,
+    pub name: String,
+    pub tail: String,
+    pub status: String,
+    pub offers: Vec<ModelOffer>,
+    /// The name the person gave the key, "" when it has none; the picker's search matches it.
+    pub label: String,
+    /// How the group's rows name their key when another key of its service is configured:
+    /// "Work", "key ending x7Qa"; "" otherwise.
+    pub key: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Choice { pub provider_id: String, pub offer: ModelOffer }
+pub struct Choice { pub provider_id: String, pub offer: ModelOffer, pub key: String }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -365,7 +406,14 @@ pub struct SpentWords { pub short: String, pub long: String }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ServiceSpend { pub provider_id: String, pub name: String, pub this_month: SpentWords, pub answers_this_month: u32 }
+pub struct ServiceSpend {
+    pub provider_id: String,
+    pub name: String,
+    pub this_month: SpentWords,
+    pub answers_this_month: u32,
+    /// Further removed keys' accounts counted on this row; Reset resets them too.
+    pub also: Vec<String>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -526,10 +574,15 @@ impl Catalogs {
         self.held().base_urls.insert(service, url.to_string());
     }
 
+    /// The stand-in a test set for `service`, if any.
+    pub fn stand_in(&self, service: Service) -> Option<String> {
+        self.held().base_urls.get(&service).cloned()
+    }
+
     /// The preset's address when unset.
     pub fn base_url(&self, service: Service) -> String {
-        if let Some(url) = self.held().base_urls.get(&service) {
-            return url.clone();
+        if let Some(url) = self.stand_in(service) {
+            return url;
         }
         service
             .preset_id()
@@ -585,4 +638,36 @@ pub struct KeyFacts {
     /// Model key -> when its daily limit was learned (seconds), written and cleared with `limited_until`.
     pub limited_at: std::collections::BTreeMap<String, i64>,
     pub listing: Option<Listing>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_name_their_service() {
+        for (id, service) in [
+            ("google", Some(Service::Google)),
+            ("google-1797400000", Some(Service::Google)),
+            ("openrouter-5", Some(Service::OpenRouter)),
+            ("openai", Some(Service::OpenAi)),
+            ("xai-12", Some(Service::Xai)),
+            ("google-", None),
+            ("google-12a", None),
+            ("custom-5", None),
+            ("ollama-3", None),
+            ("Google-5", None),
+            ("googlex", None),
+        ] {
+            assert_eq!(Service::of_id(id), service, "{id}");
+        }
+        let second = Provider {
+            id: "google-1797400000".to_string(),
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            ..Provider::default()
+        };
+        assert_eq!(Service::of(&second), Service::Google, "a second key at a stand-in's address");
+        let local = Provider { id: "ollama".to_string(), base_url: "http://127.0.0.1:9/v1".to_string(), ..Provider::default() };
+        assert_eq!(Service::of(&local), Service::Local);
+    }
 }

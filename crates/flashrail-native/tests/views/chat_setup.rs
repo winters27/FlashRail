@@ -70,6 +70,7 @@ fn who(standing: Standing) -> Who {
         plan: PlanChoice::Unknown,
         place: String::new(),
         local: false,
+        key: String::new(),
     }
 }
 
@@ -114,6 +115,8 @@ fn choices(offers: Vec<ModelOffer>) -> Choices {
             tail: "x7Qa".into(),
             status: "Works".into(),
             offers,
+            label: String::new(),
+            key: String::new(),
         }],
         footer: words::footer_this_chat(),
         empty: None,
@@ -404,7 +407,7 @@ fn add_this_key_takes_only_the_key_out_of_the_composer(cx: &mut TestAppContext) 
     click(vcx, "ask-banner-btn-0");
     assert!(fake
         .calls()
-        .contains(&AskCall::AddKey(key.clone(), Some(Service::Google), false)));
+        .contains(&AskCall::AddKey(key.clone(), Some(Service::Google))));
     assert_eq!(composer_text(&view, vcx), "my key is");
     assert_eq!(banner_words(&view, vcx).as_deref(), Some("Google accepted this key."));
     assert!(sent(&fake).is_empty());

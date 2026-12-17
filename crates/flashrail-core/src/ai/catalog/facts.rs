@@ -108,6 +108,20 @@ impl Facts {
         self.held().remove(provider_id);
     }
 
+    /// Moves `from`'s facts over `to`'s, for a key that took another key's place; with nothing to
+    /// move, `to`'s are dropped, since they describe a key it no longer holds.
+    pub fn rename(&self, from: &str, to: &str) {
+        let mut held = self.held();
+        match held.remove(from) {
+            Some(moved) => {
+                held.insert(to.to_string(), moved);
+            }
+            None => {
+                held.remove(to);
+            }
+        }
+    }
+
     /// The plan the person said; true when it changed anything.
     pub fn set_plan(&self, provider_id: &str, plan: PlanChoice, now: i64) -> bool {
         let mut held = self.held();
