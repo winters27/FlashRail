@@ -8,6 +8,7 @@ pub mod onboarding;
 pub mod panels;
 pub mod search;
 pub mod shot;
+pub mod text_area;
 pub mod tokens;
 
 use std::cell::RefCell;
@@ -776,6 +777,16 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         panels::ai_keys::paste_event(self, event, window, cx);
+    }
+
+    /// Runs one Instructions-field event through the same rules the field's own events follow.
+    pub fn ai_instructions_event(
+        &mut self,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        panels::ai_keys::instructions_event(self, event, window, cx);
     }
 
     /// Current scroll offset (for headless `M6` scroll verification).
@@ -1581,6 +1592,7 @@ impl SettingsView {
         self.save_error = None;
         self.dirty_prefs = false;
         self.panels.clear_dirty_and_errors();
+        self.panels.ai.instructions.clear_dirty();
         self.sync_look_from_prefs();
         if self.active_panel() == PanelId::Widgets {
             panels::widget_stage::refresh_readings(self, cx);
@@ -2205,6 +2217,32 @@ impl SettingsView {
             self.schedule_save(cx);
             cx.notify();
         }
+    }
+
+    fn stage_ai_instructions(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.panels.ai.instructions.dirty {
+            return false;
+        }
+        let text = self
+            .panels
+            .ai
+            .instructions
+            .input
+            .read(cx)
+            .value()
+            .to_string();
+        if flashrail_core::ai::catalog::recognize::screen(&text).is_some() {
+            return false;
+        }
+        let kept: String = text
+            .chars()
+            .take(flashrail_core::commands::ai::INSTRUCTIONS_MOST)
+            .collect();
+        self.prefs.ai.instructions = kept;
+        self.panels.ai.instructions.dirty = false;
+        self.panels.ai.instructions.error = None;
+        self.dirty_prefs = true;
+        true
     }
 
     /// Stages edited Dictation text fields (cloud API key, endpoint, instructions, vocabulary).
@@ -3092,6 +3130,7 @@ impl SettingsView {
             self.stage_weather_place(cx);
             self.stage_screenshot_upload(cx);
             self.stage_ai_fields(cx);
+            self.stage_ai_instructions(cx);
             self.stage_dictation_fields(cx);
             self.stage_tts_fields(cx);
             self.stage_extensions_token(cx);

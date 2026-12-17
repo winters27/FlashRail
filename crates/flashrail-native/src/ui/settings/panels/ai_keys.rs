@@ -7,13 +7,15 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::recognize;
 use flashrail_core::ai::catalog::{
-    words, Group, KeyButton, KeyCard, KeyCheck, ModelOffer, PlanButton, PlanChoice, Service,
-    Spending, Surface as AiSurface, Tone, Verdict,
+    words, EffortBand, Group, KeyButton, KeyCard, KeyCheck, ModelOffer, PlanButton, PlanChoice,
+    Service, Spending, Surface as AiSurface, Tone, Verdict,
 };
+use flashrail_core::commands::ai::INSTRUCTIONS_MOST;
 use flashrail_core::preferences::Preferences;
-use gpui_kit::base::input::{InputEvent, InputState};
+use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     canvas, div, img, point, px, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity,
@@ -26,7 +28,8 @@ use crate::ui::guard::{guard, polled};
 use crate::ui::brain::Answer;
 use crate::ui::settings::controls::{
     confirm_button, disclosure_group, disclosure_row, focus_ring_shadows, register_kbd_control,
-    section, section_bare, section_with_footer, text_field, tray, CONTROL_RADIUS, ROW_PAD_X,
+    section, section_bare, section_with_footer, segmented, text_field, tray, SegmentedOption,
+    CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::SettingsTokens;
@@ -51,6 +54,11 @@ const STOP_CHECKING: &str = "Stop checking";
 const MAKE_DEFAULT: &str = "Make default";
 const CHECKED_JUST_NOW: &str = "Checked just now";
 const NOTHING_SPENT_YET: &str = "Nothing spent yet";
+const INSTRUCTIONS_PLACEHOLDER: &str =
+    "For example: I'm a nurse in Ohio. Keep answers short and in plain words.";
+const INSTRUCTIONS_WARN_AT: usize = 1_800;
+const INSTRUCTIONS_MIN_ROWS: usize = 3;
+const INSTRUCTIONS_MAX_ROWS: usize = 8;
 
 /// One request to the core that answers with a [`KeyCheck`].
 #[derive(Clone, Debug, PartialEq)]
@@ -115,12 +123,88 @@ pub struct Advanced {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Settings > AI's standing Instructions field state.
+pub struct InstructionsState {
+    pub input: Entity<TextareaState>,
+    pub dirty: bool,
+    pub cut: bool,
+    pub error: Option<SharedString>,
+    saving_text: Option<String>,
+    save_token: u64,
+    _subscription: Subscription,
+}
+
+impl InstructionsState {
+    fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(INSTRUCTIONS_MIN_ROWS, INSTRUCTIONS_MAX_ROWS)
+                .soft_wrap(true)
+                .placeholder(INSTRUCTIONS_PLACEHOLDER)
+        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |view: &mut SettingsView, _, event: &InputEvent, window, cx| {
+                guard("settings ai instructions", || {
+                    instructions_event(view, event, window, cx)
+                })
+            },
+        );
+        Self {
+            input,
+            dirty: false,
+            cut: false,
+            error: None,
+            saving_text: None,
+            save_token: 0,
+            _subscription: subscription,
+        }
+    }
+
+    /// Character counter shown past 1,800 characters or after a long paste is cut.
+    pub fn counter(&self, cx: &App) -> Option<String> {
+        if self.cut {
+            return Some(words::instructions_too_long());
+        }
+        let count = self.input.read(cx).value().chars().count();
+        if count > INSTRUCTIONS_WARN_AT {
+            Some(words::instructions_count(count))
+        } else {
+            None
+        }
+    }
+
+    /// Clears draft flags after preferences reload wholesale (Reset or Import).
+    pub fn clear_dirty(&mut self) {
+        self.dirty = false;
+        self.cut = false;
+        self.error = None;
+        self.saving_text = None;
+    }
+
+    fn sync(&mut self, stored: &str, window: &mut Window, cx: &mut Context<SettingsView>) {
+        if self.dirty {
+            return;
+        }
+        if self.input.read(cx).value().as_ref() == stored {
+            return;
+        }
+        let next = stored.to_string();
+        self.cut = false;
+        self.error = None;
+        self.input
+            .update(cx, |field, cx| field.set_value(next, window, cx));
+    }
+}
+
 /// Settings > AI's key state.
 pub struct KeysState {
     pub cards: Vec<KeyCard>,
     pub cards_loaded: bool,
     pub spending: Spending,
     pub paste: Entity<InputState>,
+    pub instructions: InstructionsState,
     pub revealed: bool,
     seen: String,
     pub checking: Option<Checking>,
@@ -155,6 +239,7 @@ impl KeysState {
                 .placeholder(words::paste_placeholder())
                 .masked(true)
         });
+        let instructions = InstructionsState::new(window, cx);
         let custom_name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let custom_address =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/v1"));
@@ -176,6 +261,7 @@ impl KeysState {
                 cards_loaded: false,
                 spending: Spending::default(),
                 paste,
+                instructions,
                 revealed: false,
                 seen: String::new(),
                 checking: None,
@@ -654,6 +740,133 @@ fn set_default(
     .detach();
 }
 
+/// Handles edits and blur for the standing Instructions textarea.
+pub fn instructions_event(
+    view: &mut SettingsView,
+    event: &InputEvent,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) {
+    match event {
+        InputEvent::Change => {
+            let text = view
+                .panels
+                .ai
+                .instructions
+                .input
+                .read(cx)
+                .value()
+                .to_string();
+            let kept = if text.chars().count() > INSTRUCTIONS_MOST {
+                let cut: String = text.chars().take(INSTRUCTIONS_MOST).collect();
+                view.panels.ai.instructions.cut = true;
+                let value = cut.clone();
+                view.panels
+                    .ai
+                    .instructions
+                    .input
+                    .update(cx, |field, cx| field.set_value(value, window, cx));
+                cut
+            } else {
+                view.panels.ai.instructions.cut = false;
+                text
+            };
+            view.panels.ai.instructions.dirty = kept != view.prefs.ai.instructions;
+            view.panels.ai.instructions.error = None;
+            cx.notify();
+        }
+        InputEvent::Blur => {
+            if view.panels.ai.instructions.dirty {
+                save_instructions(view, cx);
+            }
+        }
+        InputEvent::Focus | InputEvent::PressEnter { .. } => {}
+    }
+}
+
+/// Saves the Instructions field through the core, screening for keys and keeping errors inline.
+pub fn save_instructions(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
+    let text = view
+        .panels
+        .ai
+        .instructions
+        .input
+        .read(cx)
+        .value()
+        .to_string();
+    if text == view.prefs.ai.instructions {
+        view.panels.ai.instructions.dirty = false;
+        view.panels.ai.instructions.error = None;
+        cx.notify();
+        return;
+    }
+    if view.panels.ai.instructions.saving_text.as_deref() == Some(text.as_str()) {
+        return;
+    }
+    view.panels.ai.instructions.save_token =
+        view.panels.ai.instructions.save_token.wrapping_add(1);
+    let token = view.panels.ai.instructions.save_token;
+    view.panels.ai.instructions.saving_text = Some(text.clone());
+    let answer = view.brain.ai_set_instructions(text);
+    cx.spawn(async move |weak, cx| {
+        polled("settings ai set instructions", async move {
+            let res = answer.await;
+            let _ = weak.update(cx, |view, cx| {
+                if view.panels.ai.instructions.save_token != token {
+                    return;
+                }
+                view.panels.ai.instructions.saving_text = None;
+                match res {
+                    Ok(kept) => {
+                        let current = view
+                            .panels
+                            .ai
+                            .instructions
+                            .input
+                            .read(cx)
+                            .value()
+                            .to_string();
+                        view.prefs.ai.instructions = kept.clone();
+                        view.last_saved_prefs.ai.instructions = kept.clone();
+                        view.panels.ai.instructions.dirty = current != kept;
+                        view.panels.ai.instructions.error = None;
+                    }
+                    Err(err) => {
+                        view.panels.ai.instructions.error = Some(err.into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .await
+    })
+    .detach();
+}
+
+fn set_effort(
+    view: &mut SettingsView,
+    effort: Option<Effort>,
+    cx: &mut Context<SettingsView>,
+) {
+    view.panels.ai_error = None;
+    let brain = view.brain.clone();
+    cx.spawn(async move |weak, cx| {
+        polled("settings ai set effort", async move {
+            let res = brain.ai_set_effort(None, effort).await;
+            let cards = brain.ai_keys().await;
+            let _ = weak.update(cx, |view, cx| {
+                if let Err(err) = res {
+                    view.panels.ai_error = Some(err.into());
+                }
+                view.panels.ai.cards = cards;
+                cx.notify();
+            });
+        })
+        .await
+    })
+    .detach();
+}
+
 fn set_plan(view: &mut SettingsView, provider_id: String, plan: PlanChoice, cx: &mut Context<SettingsView>) {
     let brain = view.brain.clone();
     cx.spawn(async move |weak, cx| {
@@ -928,6 +1141,7 @@ pub fn sync_advanced(
                 .update(cx, |field, cx| field.set_value(model, window, cx));
         }
     }
+    state.instructions.sync(&prefs.ai.instructions, window, cx);
 }
 
 fn quiet(text: impl Into<SharedString>, ink: Hsla) -> Div {
@@ -1668,6 +1882,11 @@ fn key_card(
     if let Some(plan) = card.plan.clone() {
         main = main.child(plan_block(view, &id, card.service, &plan, weak));
     }
+    if is_default {
+        if let Some(band) = card.effort.as_ref().filter(|band| !band.levels.is_empty()) {
+            main = main.child(effort_block(view, &id, band, narrow, weak));
+        }
+    }
     main = main.child(model_list(view, card, is_default, weak));
 
     let mut rows = vec![main];
@@ -1682,6 +1901,78 @@ fn key_card(
                 .into_any_element()
         })
         .collect()
+}
+
+fn effort_block(
+    view: &mut SettingsView,
+    provider_id: &str,
+    band: &EffortBand,
+    narrow: bool,
+    weak: &WeakEntity<SettingsView>,
+) -> Div {
+    let t = view.tokens;
+    let options: Vec<SegmentedOption> = band
+        .levels
+        .iter()
+        .map(|level| SegmentedOption {
+            value: SharedString::from(level.effort.wire()),
+            label: SharedString::from(level.word.clone()),
+        })
+        .collect();
+    let selected = band.shown.map(Effort::wire).unwrap_or("");
+    let meaning = band
+        .shown
+        .and_then(|shown| band.levels.iter().find(|level| level.effort == shown))
+        .map(|level| level.meaning.as_str())
+        .unwrap_or(band.none_chosen.as_str());
+    let weak_change = weak.clone();
+    let row_selector = format!("ai-effort-{provider_id}");
+    let seg_selector = format!("ai-effort-segmented-{provider_id}");
+    let meaning_selector = format!("ai-effort-meaning-{provider_id}");
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .debug_selector(move || row_selector)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .when(narrow, |this| this.flex_col().items_start())
+                .when(!narrow, |this| this.items_center().justify_between())
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(BODY_TEXT))
+                        .line_height(px(BODY_LINE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .child("Effort for new chats"),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(move || seg_selector)
+                        .child(segmented(
+                            "ai-effort",
+                            &options,
+                            selected,
+                            false,
+                            &t,
+                            move |chosen, _, cx| {
+                                if let Some(level) = Effort::from_wire(chosen.as_ref()) {
+                                    if let Some(view) = weak_change.upgrade() {
+                                        view.update(cx, |view, cx| {
+                                            set_effort(view, Some(level), cx)
+                                        });
+                                    }
+                                }
+                            },
+                        )),
+                ),
+        )
+        .child(quiet(meaning.to_string(), t.text_muted).debug_selector(move || meaning_selector))
 }
 
 fn plan_block(

@@ -9,9 +9,11 @@
 use std::sync::{Arc, Mutex};
 
 use flashrail_core::action::Capability;
+use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::{
     KeyCard, KeyCheck, PlanChoice, Service, Spending, Surface as AiSurface,
 };
+use flashrail_core::ai::chat::Summary as AiSummary;
 use flashrail_core::ai::ledger::Usage;
 use flashrail_core::ai::mcp::client::Tool as McpTool;
 use flashrail_core::ai::provider::Provider;
@@ -169,6 +171,12 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn ai_cancel_key_check(&self);
     fn ai_remove_key(&self, id: String) -> Answer<Result<String, String>>;
     fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>>;
+    fn ai_set_effort(
+        &self,
+        conversation: Option<String>,
+        effort: Option<Effort>,
+    ) -> Answer<Result<Vec<AiSummary>, String>>;
+    fn ai_set_instructions(&self, text: String) -> Answer<Result<String, String>>;
     fn ai_set_plan(&self, id: String, plan: PlanChoice) -> Answer<()>;
     fn ai_set_address(&self, id: String, url: String) -> Answer<Result<(), String>>;
     fn ai_set_model_id(&self, id: String, model: String) -> Answer<Result<(), String>>;
@@ -693,6 +701,26 @@ impl SettingsBrain for CoreSettingsBrain {
     fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>> {
         let core = self.0;
         let work = core.run(flashrail_core::commands::ai::ai_set_default(core, id, model));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn ai_set_effort(
+        &self,
+        conversation: Option<String>,
+        effort: Option<Effort>,
+    ) -> Answer<Result<Vec<AiSummary>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_set_effort(
+            core,
+            conversation,
+            effort,
+        ));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn ai_set_instructions(&self, text: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_set_instructions(core, text));
         Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
     }
 
@@ -1409,6 +1437,8 @@ pub enum SettingsCall {
     AiCancelKeyCheck,
     AiRemoveKey(String),
     AiSetDefault(String, String),
+    AiSetEffort(Option<String>, Option<Effort>),
+    AiSetInstructions(String),
     AiSetPlan(String, PlanChoice),
     AiSetAddress(String, String),
     AiSetModelId(String, String),
@@ -2076,6 +2106,53 @@ impl SettingsBrain for FakeSettingsBrain {
     fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>> {
         self.with_state(|s| s.calls.push(SettingsCall::AiSetDefault(id, model)));
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn ai_set_effort(
+        &self,
+        conversation: Option<String>,
+        effort: Option<Effort>,
+    ) -> Answer<Result<Vec<AiSummary>, String>> {
+        self.with_state(|s| {
+            s.calls
+                .push(SettingsCall::AiSetEffort(conversation, effort));
+            let default_id = if !s.prefs.ai.provider.is_empty() {
+                Some(s.prefs.ai.provider.clone())
+            } else if s.prefs.ai.providers.len() == 1 {
+                s.prefs.ai.providers.first().map(|p| p.id.clone())
+            } else {
+                None
+            };
+            if let Some(id) = default_id {
+                if let Some(provider) = s.prefs.ai.providers.iter_mut().find(|p| p.id == id) {
+                    provider.effort = effort;
+                }
+                if let Some(card) = s.ai_cards.iter_mut().find(|c| c.provider_id == id) {
+                    if let Some(band) = card.effort.as_mut() {
+                        band.shown = effort
+                            .filter(|level| band.levels.iter().any(|l| l.effort == *level))
+                            .or(band.usual);
+                    }
+                }
+            }
+        });
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn ai_set_instructions(&self, text: String) -> Answer<Result<String, String>> {
+        let res = self.with_state(|s| {
+            s.calls.push(SettingsCall::AiSetInstructions(text.clone()));
+            if let Some(screened) = flashrail_core::ai::catalog::recognize::screen(&text) {
+                return Err(screened.words);
+            }
+            let kept: String = text
+                .chars()
+                .take(flashrail_core::commands::ai::INSTRUCTIONS_MOST)
+                .collect();
+            s.prefs.ai.instructions = kept.clone();
+            Ok(kept)
+        });
+        Box::pin(std::future::ready(res))
     }
 
     fn ai_set_plan(&self, id: String, plan: PlanChoice) -> Answer<()> {

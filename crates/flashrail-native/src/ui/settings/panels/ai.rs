@@ -1,16 +1,27 @@
 //! AI Chat panel.
 //!
-//! Your AI keys and Spending (`ai_keys`), then the SearXNG web search address and the
-//! Windows Hello approval gate with live enrollment status.
+//! Your AI keys and Spending (`ai_keys`), standing Instructions, then the SearXNG web search
+//! address and the Windows Hello approval gate with live enrollment status.
 
+use flashrail_core::ai::catalog::Service;
 use flashrail_core::ai::provider::Provider;
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{div, px, Context, Div, IntoElement, ParentElement, SharedString, Styled};
+use gpui_kit::{
+    div, px, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+};
 
-use crate::ui::settings::controls::{notice_banner, section, text_field, toggle};
+use crate::ui::settings::controls::{notice_banner, section, text_field, toggle, ROW_PAD_X};
 use crate::ui::settings::panels::ai_keys;
 use crate::ui::settings::search::RowAnchor;
+use crate::ui::settings::text_area::text_area;
 use crate::ui::settings::SettingsView;
+
+const HINT_TEXT: f32 = 11.5;
+const HINT_LINE: f32 = 16.0;
+const FIELD_PAD_Y: f32 = 12.0;
+const STACK_GAP: f32 = 8.0;
+const SEARX_WIDTH: f32 = 340.0;
+const BANNER_PAD_B: f32 = 14.0;
 
 /// Validates an optional AI endpoint URL (`http://` or `https://`).
 pub fn validate_http_url(raw: &str, label: &str) -> Option<SharedString> {
@@ -53,6 +64,66 @@ pub fn render(
 
     let keys = ai_keys::render(view, narrow, compact, cx);
 
+    let counter = view.panels.ai.instructions.counter(cx);
+    let instructions_dirty = view.panels.ai.instructions.dirty;
+    let has_claude_code = ai
+        .providers
+        .iter()
+        .any(|p| Service::of(p) == Service::ClaudeCode)
+        || view
+            .panels
+            .ai
+            .cards
+            .iter()
+            .any(|c| c.service == Service::ClaudeCode);
+    let e_save_inst = cx.entity().downgrade();
+    let instructions_row = div()
+        .w_full()
+        .px(px(ROW_PAD_X))
+        .py(px(FIELD_PAD_Y))
+        .flex()
+        .flex_col()
+        .gap(px(STACK_GAP))
+        .debug_selector(|| "ai-instructions-section".to_string())
+        .child(text_area(
+            "ai-instructions",
+            &view.panels.ai.instructions.input,
+            false,
+            counter.map(SharedString::from),
+            view.panels.ai.instructions.error.clone(),
+            &t,
+        ))
+        .when(instructions_dirty, |d| {
+            d.child(
+                div().flex().child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "ai-save-instructions".to_string())
+                        .child(view.panel_button("ai-save-instructions", "Save", move |_, cx| {
+                            if let Some(v) = e_save_inst.upgrade() {
+                                v.update(cx, |view, cx| ai_keys::save_instructions(view, cx));
+                            }
+                        })),
+                ),
+            )
+        })
+        .when(has_claude_code, |d| {
+            d.child(
+                div()
+                    .debug_selector(|| "ai-instructions-claude-code".to_string())
+                    .text_size(px(HINT_TEXT))
+                    .line_height(px(HINT_LINE))
+                    .text_color(t.text_muted)
+                    .child("Claude Code uses its own CLAUDE.md instead."),
+            )
+        });
+    let instructions_section = section(
+        "Instructions",
+        Some("AI Chat and Quick AI keep these in mind in every answer.".into()),
+        vec![instructions_row.into_any_element()],
+        &t,
+    );
+
     let e_save_searx = cx.entity().downgrade();
     let searx_row = view.row_anchor(
         RowAnchor::AiSearxng,
@@ -60,11 +131,11 @@ pub fn render(
         Some("Optional SearXNG URL for web search.".into()),
         div()
             .when(narrow || compact, |d| d.w_full())
-            .when(!(narrow || compact), |d| d.w(px(340.0)))
+            .when(!(narrow || compact), |d| d.w(px(SEARX_WIDTH)))
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(STACK_GAP))
             .child(div().flex_1().min_w_0().w_full().child(text_field(
                 "ai-searxng-input",
                 &view.panels.ai_searxng_input,
@@ -132,12 +203,13 @@ pub fn render(
         .flex()
         .flex_col()
         .when(!can_open_ask, |this| {
-            this.child(div().w_full().pb(px(14.0)).child(notice_banner(
+            this.child(div().w_full().pb(px(BANNER_PAD_B)).child(notice_banner(
                 "The AI Chat window is not in the native app yet. Providers and keys saved here carry over when it arrives.",
                 false,
                 &t,
             )))
         })
         .child(keys)
+        .child(instructions_section)
         .child(safety_section)
 }

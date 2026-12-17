@@ -4,10 +4,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::health::{self, HealthInputs};
+use flashrail_core::ai::catalog::recognize;
 use flashrail_core::ai::catalog::{
-    settings_key, words, Access, FixAction, Group, KeyButton, KeyCard, KeyCheck, KeyFacts,
-    ModelOffer, Plan, PlanChoice, Service, ServiceSpend, Spending, SpentWords, Tone, Verdict,
+    settings_key, words, Access, EffortBand, EffortLevel, FixAction, Group, KeyButton, KeyCard,
+    KeyCheck, KeyFacts, ModelOffer, Plan, PlanChoice, Service, ServiceSpend, Spending, SpentWords,
+    Tone, Verdict,
 };
 use flashrail_core::ai::chat::Finished;
 use flashrail_core::ai::provider::{Provider, Wire};
@@ -19,8 +22,8 @@ use flashrail_native::ui::settings::events::SettingsChanges;
 use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
 use flashrail_native::ui::settings::{intercept_settings_keys, FocusZone, SettingsView};
 use flashrail_native::ui::theme::{self, Loaded};
-use gpui::{px, size, Entity, Modifiers, TestAppContext, VisualTestContext};
-use gpui_kit::base::input::{InputEvent, InputState};
+use gpui::{point, px, size, Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 
 struct Ai<'a> {
     view: Entity<SettingsView>,
@@ -274,6 +277,32 @@ impl Ai<'_> {
         self.cx.update(|window, cx| {
             self.view
                 .update(cx, |view, cx| view.navigate_deep_link(&section, window, cx))
+        });
+        self.draw();
+    }
+
+    fn instructions_field(&self) -> Entity<TextareaState> {
+        self.view
+            .read_with(&*self.cx, |view, _| view.ai_keys().instructions.input.clone())
+    }
+
+    fn set_instructions(&mut self, text: &str) {
+        let field = self.instructions_field();
+        let text = text.to_string();
+        self.cx
+            .update(|window, cx| field.update(cx, |field, cx| field.replace_all(text, window, cx)));
+        self.draw();
+    }
+
+    fn instructions_text(&self) -> String {
+        let field = self.instructions_field();
+        field.read_with(&*self.cx, |field, _| field.value().to_string())
+    }
+
+    fn instructions_event(&mut self, event: InputEvent) {
+        self.cx.update(|window, cx| {
+            self.view
+                .update(cx, |view, cx| view.ai_instructions_event(&event, window, cx))
         });
         self.draw();
     }
@@ -924,4 +953,228 @@ fn tab_leaves_the_paste_field_for_the_verdict(cx: &mut TestAppContext) {
         ai.view.read_with(&*ai.cx, |view, _| view.focus_zone()),
         FocusZone::Panel(first)
     );
+}
+
+fn effort_band(shown: Option<Effort>) -> EffortBand {
+    EffortBand {
+        levels: vec![
+            EffortLevel {
+                effort: Effort::Low,
+                word: words::effort_word(Effort::Low),
+                meaning: words::effort_meaning(Effort::Low),
+            },
+            EffortLevel {
+                effort: Effort::Medium,
+                word: words::effort_word(Effort::Medium),
+                meaning: format!("{}{}", words::usual_prefix(), words::effort_meaning(Effort::Medium)),
+            },
+            EffortLevel {
+                effort: Effort::High,
+                word: words::effort_word(Effort::High),
+                meaning: words::effort_meaning(Effort::High),
+            },
+        ],
+        shown,
+        usual: Some(Effort::Medium),
+        cost: "Free on the free plan; if billed, it costs more.".to_string(),
+        none_chosen: words::effort_none_chosen("Google"),
+    }
+}
+
+#[gpui::test]
+fn effort_row_appears_only_on_the_default_card_and_sets_new_chat_effort(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |s| {
+        s.prefs.ai.providers.push(provider("openai", "gpt-6-luna"));
+        let mut google = google_card();
+        google.effort = Some(effort_band(Some(Effort::Medium)));
+        let mut openai = openai_card();
+        openai.effort = Some(effort_band(Some(Effort::Medium)));
+        s.ai_cards = vec![google, openai];
+    });
+    let effort_bounds = ai
+        .cx
+        .debug_bounds("ai-effort-google")
+        .expect("effort row is drawn on the default card");
+    assert!(
+        ai.cx.debug_bounds("ai-effort-meaning-google").is_some(),
+        "meaning line is drawn under the segmented control"
+    );
+    assert!(
+        ai.cx.debug_bounds("ai-effort-openai").is_none(),
+        "non-default card shows no effort row"
+    );
+    let plan_bounds = ai
+        .cx
+        .debug_bounds("ai-plan-FreePlan-google")
+        .expect("plan question is drawn");
+    let model_bounds = ai
+        .cx
+        .debug_bounds("ai-model-google-0")
+        .expect("model list is drawn");
+    assert!(
+        effort_bounds.origin.y > plan_bounds.origin.y && effort_bounds.origin.y < model_bounds.origin.y,
+        "effort row sits after the plan question and before the model list"
+    );
+
+    let seg = ai
+        .cx
+        .debug_bounds("ai-effort-segmented-google")
+        .expect("effort segmented control is drawn");
+    let high_click = point(seg.right() - px(10.0), seg.center().y);
+    ai.cx.simulate_click(high_click, Modifiers::none());
+    ai.draw();
+
+    assert!(
+        ai.calls()
+            .contains(&SettingsCall::AiSetEffort(None, Some(Effort::High))),
+        "clicking High calls ai_set_effort(None, Some(Effort::High)): {:?}",
+        ai.calls()
+    );
+    let shown = ai.view.read_with(&*ai.cx, |view, _| {
+        view.ai_keys().cards[0]
+            .effort
+            .as_ref()
+            .and_then(|band| band.shown)
+    });
+    assert_eq!(shown, Some(Effort::High));
+}
+
+#[gpui::test]
+fn effort_row_is_absent_when_default_model_has_no_levels(cx: &mut TestAppContext) {
+    let ai = open(cx, |_| {});
+    assert!(ai.cx.debug_bounds("ai-effort-google").is_none());
+}
+
+#[gpui::test]
+fn instructions_saves_on_save_button_and_on_blur(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    assert!(ai.cx.debug_bounds("ai-instructions-section").is_some());
+    assert!(
+        ai.cx.debug_bounds("ai-save-instructions").is_none(),
+        "Save is hidden while instructions match stored text"
+    );
+
+    ai.set_instructions("Keep answers short.");
+    let dirty = ai
+        .view
+        .read_with(&*ai.cx, |view, _| view.ai_keys().instructions.dirty);
+    assert!(dirty);
+    assert!(
+        ai.cx.debug_bounds("ai-save-instructions").is_some(),
+        "Save appears when text differs from stored text"
+    );
+
+    ai.click("ai-save-instructions");
+    assert!(ai.calls().contains(&SettingsCall::AiSetInstructions(
+        "Keep answers short.".into()
+    )));
+    let (dirty_after, stored) = ai.view.read_with(&*ai.cx, |view, _| {
+        (
+            view.ai_keys().instructions.dirty,
+            view.prefs().ai.instructions.clone(),
+        )
+    });
+    assert!(!dirty_after);
+    assert_eq!(stored, "Keep answers short.");
+    assert!(ai.cx.debug_bounds("ai-save-instructions").is_none());
+
+    ai.set_instructions("Keep answers short. Use plain words.");
+    assert!(ai.cx.debug_bounds("ai-save-instructions").is_some());
+    ai.instructions_event(InputEvent::Blur);
+    assert!(ai.calls().contains(&SettingsCall::AiSetInstructions(
+        "Keep answers short. Use plain words.".into()
+    )));
+    let (dirty_blur, stored_blur) = ai.view.read_with(&*ai.cx, |view, _| {
+        (
+            view.ai_keys().instructions.dirty,
+            view.prefs().ai.instructions.clone(),
+        )
+    });
+    assert!(!dirty_blur);
+    assert_eq!(stored_blur, "Keep answers short. Use plain words.");
+}
+
+#[gpui::test]
+fn instructions_shows_counter_past_1800_and_cuts_a_long_paste(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+
+    ai.set_instructions(&"a".repeat(1_800));
+    let at_1800 = ai
+        .view
+        .read_with(&*ai.cx, |view, cx| view.ai_keys().instructions.counter(cx));
+    assert_eq!(at_1800, None);
+    assert!(ai.cx.debug_bounds("ai-instructions-helper").is_none());
+
+    ai.set_instructions(&"a".repeat(1_850));
+    let at_1850 = ai
+        .view
+        .read_with(&*ai.cx, |view, cx| view.ai_keys().instructions.counter(cx));
+    assert_eq!(at_1850.as_deref(), Some("1,850 of 2,000"));
+    assert!(ai.cx.debug_bounds("ai-instructions-helper").is_some());
+
+    ai.set_instructions(&"b".repeat(2_200));
+    assert_eq!(ai.instructions_text().chars().count(), 2_000);
+    let (cut, counter) = ai.view.read_with(&*ai.cx, |view, cx| {
+        (
+            view.ai_keys().instructions.cut,
+            view.ai_keys().instructions.counter(cx),
+        )
+    });
+    assert!(cut);
+    assert_eq!(counter, Some(words::instructions_too_long()));
+    assert_eq!(
+        counter.as_deref(),
+        Some("2,000 of 2,000. The rest was cut.")
+    );
+    assert!(ai.cx.debug_bounds("ai-instructions-helper").is_some());
+}
+
+#[gpui::test]
+fn instructions_refuses_a_two_key_env_paste_with_the_screens_words(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |_| {});
+    let env_paste = format!(
+        "GEMINI_API_KEY={}\nOPENAI_API_KEY={}",
+        google_key(),
+        key_of("sk-", 'y', 51)
+    );
+    let expected = recognize::screen(&env_paste)
+        .expect("two-key .env paste is screened")
+        .words;
+
+    ai.set_instructions(&env_paste);
+    ai.click("ai-save-instructions");
+
+    let (error, stored_view) = ai.view.read_with(&*ai.cx, |view, _| {
+        (
+            view.ai_keys().instructions.error.clone(),
+            view.prefs().ai.instructions.clone(),
+        )
+    });
+    assert_eq!(error.as_deref(), Some(expected.as_str()));
+    assert_eq!(stored_view, "", "refused instructions are not stored");
+    let stored_brain = ai.brain.with_state(|s| s.prefs.ai.instructions.clone());
+    assert_eq!(stored_brain, "", "brain stores nothing on refusal");
+    assert!(ai.cx.debug_bounds("ai-instructions-error").is_some());
+}
+
+#[gpui::test]
+fn instructions_shows_claude_code_note_only_with_claude_code(cx: &mut TestAppContext) {
+    let ai = open(cx, |_| {});
+    assert!(ai.cx.debug_bounds("ai-instructions-claude-code").is_none());
+
+    let with_cc = open(cx, |s| {
+        s.prefs.ai.providers.push(Provider {
+            id: "claude-code".to_string(),
+            name: "Claude Code".to_string(),
+            wire: Wire::ClaudeCode,
+            base_url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            effort: None,
+        });
+    });
+    assert!(with_cc
+        .cx
+        .debug_bounds("ai-instructions-claude-code")
+        .is_some());
 }
