@@ -3239,6 +3239,7 @@
         "ai::openai::tests::asking_for_a_tool::a_tool_call_keeps_its_thought_signature_on_the_way_back",
         "ai::openai::tests::asking_for_a_tool::one_call_is_assembled_from_its_fragments",
         "ai::openai::tests::asking_for_a_tool::ordinary_text_is_still_text",
+        "ai::openai::tests::asking_for_a_tool::parallel_calls_without_index_do_not_splice_together",
         "ai::openai::tests::asking_for_a_tool::two_calls_do_not_run_into_each_other",
         "ai::openai::tests::handing_it_something::a_file_and_a_picture_together",
         "ai::openai::tests::handing_it_something::a_picture_becomes_its_own_content_part",

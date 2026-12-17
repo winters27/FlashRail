@@ -7635,20 +7635,63 @@ impl LauncherView {
                             .children(chord_caps(&footer::keycaps(chord), colours, CapSeat::Row)),
                     )
                 })
-                .when(row.update, |this| {
-                    this.child(
-                        div()
-                            .size(px(DOT))
-                            .mr(px(DOT_GAP))
-                            .rounded_full()
-                            .bg(colours.accent),
-                    )
-                })
-                .child(
-                    div()
-                        .debug_selector(move || format!("kind-{index}"))
-                        .child(kind),
-                ),
+                .map(|this| {
+                    if row.update {
+                        let failed = !self.updating.running && !self.updating.outcome.is_empty();
+                        let pill_label: SharedString = if self.updating.running {
+                            "Updating...".into()
+                        } else if failed {
+                            "Retry update".into()
+                        } else {
+                            kind.into()
+                        };
+                        let pill_bg = if selected {
+                            colours.info_fill_strong
+                        } else {
+                            colours.info_fill
+                        };
+                        let pill_ink = if selected { colours.text } else { colours.info };
+                        this.child(
+                            div()
+                                .debug_selector(move || format!("kind-{index}"))
+                                .flex_none()
+                                .h(px(CAPSULE_CONTROL_HEIGHT))
+                                .px(px(PILL_INSET))
+                                .flex()
+                                .items_center()
+                                .gap(px(DOT_GAP))
+                                .rounded(px(CAPSULE_CONTROL_RADIUS))
+                                .bg(pill_bg)
+                                .shadow(vec![
+                                    edge(colours.info_top, 0., 1.),
+                                    edge(colours.info_foot, 0., -1.),
+                                    BoxShadow {
+                                        color: colours.info_rim,
+                                        offset: point(px(0.), px(0.)),
+                                        blur_radius: px(0.),
+                                        spread_radius: px(1.),
+                                        inset: true,
+                                    },
+                                ])
+                                .text_color(pill_ink)
+                                .whitespace_nowrap()
+                                .child(
+                                    div()
+                                        .size(px(DOT))
+                                        .flex_none()
+                                        .rounded_full()
+                                        .bg(pill_ink),
+                                )
+                                .child(pill_label),
+                        )
+                    } else {
+                        this.child(
+                            div()
+                                .debug_selector(move || format!("kind-{index}"))
+                                .child(kind),
+                        )
+                    }
+                }),
         };
         let count = self.rows.len();
         div()
