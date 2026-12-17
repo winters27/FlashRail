@@ -32,6 +32,7 @@ pub struct Playing {
     pub heard: bool,
     pub track: Option<Track>,
     pub cover: Option<Arc<RenderImage>>,
+    pub app_icon: Option<Arc<RenderImage>>,
     pub press: Option<OnPress>,
     pub over: Option<Press>,
     pub on_over: Option<OnOver>,
@@ -42,8 +43,12 @@ pub struct Playing {
 const BUTTONS_FROM: u8 = 5;
 const BAR_FROM: u8 = 6;
 const PREVIOUS_FROM: u8 = 8;
-/// A cover's corners.
+/// A cover's corners, and the app-icon badge / fallback tile geometry.
 const COVER_RADIUS: f32 = 8.0;
+const APP_BADGE_SIZE: f32 = 16.0;
+const APP_BADGE_RADIUS: f32 = 4.5;
+const APP_BADGE_RING: f32 = 1.5;
+const APP_TILE_ICON: f32 = 26.0;
 /// A skip button, and the one that plays and pauses.
 const SKIP: f32 = 28.0;
 const TOGGLE: f32 = 32.0;
@@ -57,6 +62,29 @@ pub fn buttons_across(units: u8) -> &'static [Press] {
         BUTTONS_FROM..PREVIOUS_FROM => &[Press::Toggle, Press::Next],
         _ => &[Press::Previous, Press::Toggle, Press::Next],
     }
+}
+
+/// The subtitle line under the track title: the artist, optionally paired with the playing
+/// app's friendly name (`"Artist · App"`) when both are distinct and the tile has room.
+pub fn subtitle_text(track: &Track, units: u8) -> String {
+    let artist = track.artist.trim();
+    let app = track.app_name.trim();
+    if artist.is_empty() {
+        return app.to_string();
+    }
+    if app.is_empty() || units < BAR_FROM {
+        return artist.to_string();
+    }
+    if track.duration.is_some() && units < PREVIOUS_FROM {
+        return artist.to_string();
+    }
+    let artist_lower = artist.to_ascii_lowercase();
+    let title_lower = track.title.to_ascii_lowercase();
+    let app_lower = app.to_ascii_lowercase();
+    if artist_lower.contains(&app_lower) || title_lower.contains(&app_lower) {
+        return artist.to_string();
+    }
+    format!("{artist} · {app}")
 }
 
 /// The tile's content `units` wide at `now` (milliseconds since the Unix epoch).
@@ -75,14 +103,15 @@ pub(crate) fn now_playing(
         };
         return waiting(inks, Some(quiet), what, next);
     };
+    let subtitle = subtitle_text(track, units);
     let under = if units >= BAR_FROM {
-        progress(inks, track, now)
+        progress(inks, track, subtitle, now)
     } else {
-        label(inks, track.artist.clone())
+        label(inks, subtitle)
     };
     let words = stack(false, vec![headline(inks, track.title.clone()), under]).flex_1();
     let buttons = buttons_across(units);
-    let cover = cover(track, playing, buttons.is_empty());
+    let cover = cover(inks, track, playing, buttons.is_empty());
     vec![div()
         .w_full()
         .min_w_0()
@@ -97,10 +126,10 @@ pub(crate) fn now_playing(
 }
 
 /// Who it is by, then how far it has got, and the time when it has an end.
-fn progress(inks: &CardInks, track: &Track, now: f64) -> Div {
+fn progress(inks: &CardInks, track: &Track, subtitle: String, now: f64) -> Div {
     let at = track.position_at(now);
     let ink = if track.playing {
-        match &track.cover {
+        match track.cover.as_ref().or(track.app_icon.as_ref()) {
             Some(cover) => faces::lit(cover.tone, inks.light, inks.text),
             None => faces::Hue::of(&track.title).ink(inks.light),
         }
@@ -114,7 +143,7 @@ fn progress(inks: &CardInks, track: &Track, now: f64) -> Div {
         .flex()
         .items_center()
         .gap(px(PICTURE_GAP))
-        .child(label(inks, track.artist.clone()).flex_shrink(1.))
+        .child(label(inks, subtitle).flex_shrink(1.))
         .children(length.map(|length| {
             div()
                 .debug_selector(|| "media-bar".to_string())
@@ -127,23 +156,89 @@ fn progress(inks: &CardInks, track: &Track, now: f64) -> Div {
         }))
 }
 
-/// The cover, or the song's own colours without one. As the tile's only button it plays and
-/// pauses, and says so under the pointer and while paused.
-fn cover(track: &Track, playing: &Playing, button: bool) -> AnyElement {
+/// The cover, the playing app's icon tile, or the song's own colours without either.
+/// When both album art and an app icon exist, a crisp 16 px app-icon badge sits at the
+/// bottom-right corner of the artwork. As the tile's only button it plays and pauses,
+/// and says so under the pointer and while paused.
+fn cover(inks: &CardInks, track: &Track, playing: &Playing, button: bool) -> AnyElement {
+    let artwork = match (&playing.cover, &playing.app_icon) {
+        (Some(picture), _) => div()
+            .size_full()
+            .rounded(px(COVER_RADIUS))
+            .overflow_hidden()
+            .child(
+                img(picture.clone())
+                    .size_full()
+                    .rounded(px(COVER_RADIUS))
+                    .object_fit(ObjectFit::Cover),
+            )
+            .into_any_element(),
+        (None, Some(icon)) => {
+            let (tile_bg, tile_border) = if inks.light {
+                (hsla(0.0, 0.0, 0.0, 0.05), hsla(0.0, 0.0, 0.0, 0.08))
+            } else {
+                (hsla(0.0, 0.0, 1.0, 0.07), hsla(0.0, 0.0, 1.0, 0.09))
+            };
+            div()
+                .debug_selector(|| "media-app-tile".to_string())
+                .size_full()
+                .rounded(px(COVER_RADIUS))
+                .bg(tile_bg)
+                .border_1()
+                .border_color(tile_border)
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(icon.clone())
+                        .size(px(APP_TILE_ICON))
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element()
+        }
+        (None, None) => div()
+            .size_full()
+            .rounded(px(COVER_RADIUS))
+            .overflow_hidden()
+            .child(faces::cover(&track.title, CARD_FACE, false))
+            .into_any_element(),
+    };
+
+    let badge = match (&playing.cover, &playing.app_icon) {
+        (Some(_), Some(icon)) => {
+            let (badge_bg, ring) = if inks.light {
+                (hsla(0.0, 0.0, 0.98, 1.0), hsla(0.0, 0.0, 0.96, 0.98))
+            } else {
+                (hsla(0.0, 0.0, 0.11, 1.0), hsla(0.0, 0.0, 0.09, 0.98))
+            };
+            Some(
+                div()
+                    .debug_selector(|| "media-app-badge".to_string())
+                    .absolute()
+                    .right(px(-2.0))
+                    .bottom(px(-2.0))
+                    .size(px(APP_BADGE_SIZE))
+                    .rounded(px(APP_BADGE_RADIUS))
+                    .bg(badge_bg)
+                    .border(px(APP_BADGE_RING))
+                    .border_color(ring)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(img(icon.clone()).size_full().object_fit(ObjectFit::Contain)),
+            )
+        }
+        _ => None,
+    };
+
     let face = div()
         .size(px(CARD_FACE))
         .flex_none()
         .relative()
-        .rounded(px(COVER_RADIUS))
-        .overflow_hidden()
-        .child(match &playing.cover {
-            Some(picture) => img(picture.clone())
-                .size_full()
-                .rounded(px(COVER_RADIUS))
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            None => faces::cover(&track.title, CARD_FACE, false).into_any_element(),
-        });
+        .child(artwork)
+        .children(badge);
     if !button {
         return face.into_any_element();
     }
@@ -296,6 +391,7 @@ pub fn sample_track(now: f64) -> Track {
     Track {
         title: "Midnight City".into(),
         artist: "M83".into(),
+        app_name: String::new(),
         playing: true,
         can_next: true,
         can_previous: true,
@@ -304,6 +400,7 @@ pub fn sample_track(now: f64) -> Track {
         rate: 1.0,
         duration: Some(243.0),
         cover: None,
+        app_icon: None,
     }
 }
 
@@ -324,6 +421,40 @@ mod tests {
         assert_eq!(
             buttons_across(12),
             [Press::Previous, Press::Toggle, Press::Next]
+        );
+    }
+
+    #[test]
+    fn subtitle_pairs_artist_and_app_without_crowding_or_duplicating() {
+        let mut live = Track {
+            title: "Playing VALORANT".into(),
+            artist: "shroud".into(),
+            app_name: "StreamNook".into(),
+            duration: None,
+            ..Track::default()
+        };
+        assert_eq!(subtitle_text(&live, 4), "shroud", "narrow tile keeps artist alone");
+        assert_eq!(
+            subtitle_text(&live, 6),
+            "shroud · StreamNook",
+            "live stream at 6 units pairs artist and app"
+        );
+        live.duration = Some(240.0);
+        assert_eq!(
+            subtitle_text(&live, 6),
+            "shroud",
+            "timed track at 6 units leaves room for bar and timestamps"
+        );
+        assert_eq!(
+            subtitle_text(&live, 8),
+            "shroud · StreamNook",
+            "wide timed track pairs artist and app"
+        );
+        live.artist = "StreamNook".into();
+        assert_eq!(
+            subtitle_text(&live, 12),
+            "StreamNook",
+            "does not duplicate app name already in artist"
         );
     }
 }

@@ -69,8 +69,10 @@ pub struct NowPlaying {
 pub struct Track {
     /// The track, or the player when it names none ([`title_for`]).
     pub title: String,
-    /// Who it is by, or the player when it does not say.
+    /// Who it is by, or the best available fallback (album, subtitle, host window detail, or app name).
     pub artist: String,
+    /// Friendly name of the playing application (resolved past `msedgewebview2.exe` when possible).
+    pub app_name: String,
     pub playing: bool,
     pub can_next: bool,
     pub can_previous: bool,
@@ -82,6 +84,8 @@ pub struct Track {
     /// Seconds; `None` for a live stream, or a player that does not say.
     pub duration: Option<f64>,
     pub cover: Option<Arc<Cover>>,
+    /// Extracted icon of the playing application, cached per executable path.
+    pub app_icon: Option<Arc<Cover>>,
 }
 
 impl Track {
@@ -284,6 +288,350 @@ fn player_name(source: &str) -> &str {
     }
 }
 
+/// Whether `source` identifies the shared Edge WebView2 host executable (`msedgewebview2.exe`),
+/// which hosts desktop apps like StreamNook rather than being an app itself.
+pub fn is_webview_host(source: &str) -> bool {
+    let trimmed = source.trim();
+    let leaf = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    leaf.eq_ignore_ascii_case("msedgewebview2.exe")
+        || leaf.eq_ignore_ascii_case("msedgewebview2")
+}
+
+/// Turns an AUMID, executable filename, or full executable path into a clean display name.
+///
+/// Never returns raw `"msedgewebview2"`; returns an empty string for opaque unknown package IDs.
+pub fn clean_app_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || is_webview_host(trimmed) {
+        return String::new();
+    }
+
+    // Known packaged AUMIDs carry recognizable tokens before `!` / `_`.
+    if trimmed.contains('!') || trimmed.contains('_') {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("applemusic") {
+            return "Apple Music".to_string();
+        }
+        if lower.contains("spotify") {
+            return "Spotify".to_string();
+        }
+        if lower.contains("zunemusic") || lower.contains("windowsmediaplayer") {
+            return "Media Player".to_string();
+        }
+        if lower.contains("tidal") {
+            return "TIDAL".to_string();
+        }
+        if lower.contains("discord") {
+            return "Discord".to_string();
+        }
+        if lower.contains("netflix") {
+            return "Netflix".to_string();
+        }
+        if lower.contains("youtube") {
+            return "YouTube".to_string();
+        }
+        return String::new();
+    }
+
+    let leaf = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    let stem = leaf
+        .strip_suffix(".exe")
+        .or_else(|| leaf.strip_suffix(".EXE"))
+        .or_else(|| leaf.strip_suffix(".Exe"))
+        .unwrap_or(leaf)
+        .trim();
+    if stem.is_empty() || is_webview_host(stem) {
+        return String::new();
+    }
+
+    match stem.to_ascii_lowercase().as_str() {
+        "chrome" => "Chrome".to_string(),
+        "msedge" => "Edge".to_string(),
+        "firefox" => "Firefox".to_string(),
+        "brave" => "Brave".to_string(),
+        "vivaldi" => "Vivaldi".to_string(),
+        "opera" => "Opera".to_string(),
+        "zen" => "Zen".to_string(),
+        "vlc" => "VLC".to_string(),
+        "mpv" => "mpv".to_string(),
+        "spotify" => "Spotify".to_string(),
+        "applemusic" => "Apple Music".to_string(),
+        "tidal" => "TIDAL".to_string(),
+        "foobar2000" => "foobar2000".to_string(),
+        "discord" => "Discord".to_string(),
+        "streamnook" => "StreamNook".to_string(),
+        "music.ui" => "Media Player".to_string(),
+        _ => {
+            if stem.chars().all(|c| !c.is_ascii_uppercase()) {
+                let mut chars = stem.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            } else {
+                stem.to_string()
+            }
+        }
+    }
+}
+
+/// Extracts extra context from a host application's visible window title (e.g.
+/// `"shroud - StreamNook"` -> `Some("shroud")`) when it adds detail beyond `track_title`
+/// and `app_name`.
+pub fn window_title_detail(window_title: &str, track_title: &str, app_name: &str) -> Option<String> {
+    let mut text = window_title.trim();
+    if text.is_empty() {
+        return None;
+    }
+
+    let app = app_name.trim();
+    if !app.is_empty() {
+        let app_lower = app.to_ascii_lowercase();
+        for sep in [" - ", " \u{2014} ", " \u{2013} ", " | ", " · "] {
+            if let Some((head, tail)) = text.rsplit_once(sep) {
+                if tail.trim().to_ascii_lowercase() == app_lower {
+                    text = head.trim();
+                    break;
+                }
+            }
+            if let Some((head, tail)) = text.split_once(sep) {
+                if head.trim().to_ascii_lowercase() == app_lower {
+                    text = tail.trim();
+                    break;
+                }
+            }
+        }
+    }
+
+    if text.is_empty()
+        || text.eq_ignore_ascii_case(track_title.trim())
+        || (!app.is_empty() && text.eq_ignore_ascii_case(app))
+    {
+        return None;
+    }
+
+    Some(text.to_string())
+}
+
+/// Picks the best track title, preferring SMTC title, then host window detail, then friendly app name.
+pub fn pick_title(
+    raw_title: &str,
+    window_title: Option<&str>,
+    app_name: &str,
+    fallback_title: &str,
+) -> String {
+    let trimmed = raw_title.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    if let Some(detail) = window_title.and_then(|w| window_title_detail(w, "", app_name)) {
+        return detail;
+    }
+    let app = app_name.trim();
+    if !app.is_empty() {
+        return app.to_string();
+    }
+    let fallback = fallback_title.trim();
+    if !fallback.is_empty() && !is_webview_host(fallback) {
+        return fallback.to_string();
+    }
+    "Now Playing".to_string()
+}
+
+/// Picks the richest non-redundant subtitle/artist line for the Now Playing card:
+/// SMTC artist -> album -> subtitle -> resolved host window detail -> friendly app name -> fallback.
+pub fn pick_subtitle(
+    title: &str,
+    artist: &str,
+    album: &str,
+    subtitle: &str,
+    window_title: Option<&str>,
+    app_name: &str,
+    fallback_player: &str,
+) -> String {
+    let title = title.trim();
+    let artist = artist.trim();
+    if !artist.is_empty() {
+        return artist.to_string();
+    }
+    for candidate in [album.trim(), subtitle.trim()] {
+        if !candidate.is_empty() && !candidate.eq_ignore_ascii_case(title) {
+            return candidate.to_string();
+        }
+    }
+    if let Some(detail) = window_title.and_then(|w| window_title_detail(w, title, app_name)) {
+        return detail;
+    }
+    let app = app_name.trim();
+    if !app.is_empty() {
+        return app.to_string();
+    }
+    let fallback = fallback_player.trim();
+    if !fallback.is_empty() && !is_webview_host(fallback) {
+        return fallback.to_string();
+    }
+    "Media".to_string()
+}
+
+/// Walks upward from `pid` through `(pid -> ppid)` until reaching the first ancestor process
+/// that is not `msedgewebview2.exe`, skipping `self_pid` and guarding against PID reuse cycles.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn walk_webview_host(
+    start_pid: u32,
+    parents: &std::collections::HashMap<u32, u32>,
+    names: &std::collections::HashMap<u32, String>,
+    self_pid: u32,
+) -> Option<u32> {
+    let mut cur = *parents.get(&start_pid)?;
+    for _ in 0..16 {
+        if cur == 0 || cur == start_pid {
+            return None;
+        }
+        let Some(name) = names.get(&cur) else {
+            return None;
+        };
+        if !is_webview_host(name) {
+            if cur == self_pid
+                || name.eq_ignore_ascii_case("explorer.exe")
+                || name.eq_ignore_ascii_case("svchost.exe")
+                || name.eq_ignore_ascii_case("services.exe")
+            {
+                return None;
+            }
+            return Some(cur);
+        }
+        let next = *parents.get(&cur)?;
+        if next == cur {
+            return None;
+        }
+        cur = next;
+    }
+    None
+}
+
+/// Returns the distinct non-WebView2 host ancestor PIDs for all `msedgewebview2.exe` processes.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_webview_ancestors(procs: &[(u32, u32, String)], self_pid: u32) -> Vec<u32> {
+    let parents: std::collections::HashMap<u32, u32> =
+        procs.iter().map(|(pid, ppid, _)| (*pid, *ppid)).collect();
+    let names: std::collections::HashMap<u32, String> = procs
+        .iter()
+        .map(|(pid, _, name)| (*pid, name.clone()))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut hosts = Vec::new();
+    for (pid, _, name) in procs {
+        if is_webview_host(name) {
+            if let Some(host) = walk_webview_host(*pid, &parents, &names, self_pid) {
+                if seen.insert(host) {
+                    hosts.push(host);
+                }
+            }
+        }
+    }
+    hosts
+}
+
+/// Picks the best WebView2 host ancestor PID (and its visible top-level window title if any).
+///
+/// Priority:
+/// 1. Host whose visible window title matches `track_title`.
+/// 2. Host owning an active audio-producing descendant.
+/// 3. Topmost visible window in Z-order belonging to a host ancestor.
+/// 4. First host ancestor (e.g. minimized to tray).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pick_webview_host(
+    ancestors: &[u32],
+    active_audio_ancestors: &[u32],
+    windows: &[(u32, String)],
+    track_title: &str,
+) -> Option<(u32, Option<String>)> {
+    if ancestors.is_empty() {
+        return None;
+    }
+    let needle = track_title.trim().to_ascii_lowercase();
+    if needle.len() >= 2 {
+        for (pid, title) in windows {
+            if ancestors.contains(pid) {
+                let win_lower = title.to_ascii_lowercase();
+                if win_lower.contains(&needle)
+                    || (win_lower.len() >= 2 && needle.contains(&win_lower))
+                {
+                    return Some((*pid, Some(title.clone())));
+                }
+            }
+        }
+    }
+    for &audio_pid in active_audio_ancestors {
+        if ancestors.contains(&audio_pid) {
+            let title = windows
+                .iter()
+                .find(|(pid, _)| *pid == audio_pid)
+                .map(|(_, t)| t.clone());
+            return Some((audio_pid, title));
+        }
+    }
+    for (pid, title) in windows {
+        if ancestors.contains(pid) {
+            return Some((*pid, Some(title.clone())));
+        }
+    }
+    Some((ancestors[0], None))
+}
+
+/// Finds running process PIDs matching a non-WebView2 SMTC `aumid` or friendly `app_name`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn match_process_for_source(
+    aumid: &str,
+    app_name: &str,
+    procs: &[(u32, u32, String)],
+    self_pid: u32,
+) -> Vec<u32> {
+    let trimmed = aumid.trim();
+    let leaf = trimmed
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    let mut matches = Vec::new();
+    if leaf.ends_with(".exe") {
+        for (pid, _, name) in procs {
+            if *pid != self_pid && name.eq_ignore_ascii_case(&leaf) {
+                matches.push(*pid);
+            }
+        }
+        if !matches.is_empty() {
+            return matches;
+        }
+    }
+
+    let compact: String = app_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if compact.len() >= 3 {
+        for (pid, _, name) in procs {
+            if *pid == self_pid || is_webview_host(name) {
+                continue;
+            }
+            let stem = name
+                .strip_suffix(".exe")
+                .or_else(|| name.strip_suffix(".EXE"))
+                .unwrap_or(name);
+            let proc_compact: String = stem
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if proc_compact == compact || proc_compact.starts_with(&compact) {
+                matches.push(*pid);
+            }
+        }
+    }
+    matches
+}
+
 /// How long a reading is reused for.
 ///
 /// The same second the switches and the audio sessions use. It matters less
@@ -308,16 +656,243 @@ pub fn forget(playing: &crate::state::Fresh<Option<NowPlaying>>) {
 
 #[cfg(windows)]
 mod platform {
-    use super::{cover::Covers, observed, player_for, title_for, NowPlaying, Track};
+    use std::collections::HashMap;
+
+    use super::{
+        clean_app_name, cover::Covers, is_webview_host, match_process_for_source, observed,
+        pick_subtitle, pick_title, pick_webview_host, player_for, resolve_webview_ancestors,
+        title_for, walk_webview_host, NowPlaying, Track,
+    };
+    use windows::core::{Interface, BOOL, PWSTR};
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
     };
     use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
+    use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
+        IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::CLSCTX_ALL;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    };
 
     /// The most bytes a cover may be; one past it is drawn without.
     const MOST_COVER: u64 = 12 * 1024 * 1024;
+
+    #[derive(Debug, Default)]
+    struct ResolvedApp {
+        app_name: String,
+        exe_path: Option<String>,
+        window_title: Option<String>,
+    }
+
+    /// Snapshot of running processes as `(pid, parent_pid, exe_filename)`.
+    fn snapshot_processes() -> Vec<(u32, u32, String)> {
+        let mut out = Vec::new();
+        // SAFETY: the snapshot handle is closed on every exit path and `dwSize` is initialized.
+        unsafe {
+            let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return out;
+            };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snapshot, &mut entry).is_ok() {
+                loop {
+                    let end = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                    out.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+                    if Process32NextW(snapshot, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snapshot);
+        }
+        out
+    }
+
+    /// Visible top-level windows with non-empty titles, in Z-order (topmost first).
+    fn visible_windows() -> Vec<(u32, String)> {
+        unsafe extern "system" fn visit(hwnd: HWND, into: LPARAM) -> BOOL {
+            // SAFETY: `into` points to `found` on the stack, alive for the synchronous walk.
+            let found = unsafe { &mut *(into.0 as *mut Vec<(u32, String)>) };
+            if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                let mut buf = [0u16; 256];
+                let len = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
+                if len > 0 {
+                    let mut pid = 0u32;
+                    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+                    if pid != 0 {
+                        found.push((pid, String::from_utf16_lossy(&buf[..len])));
+                    }
+                }
+            }
+            true.into()
+        }
+
+        let mut found: Vec<(u32, String)> = Vec::new();
+        // SAFETY: `found` outlives the synchronous `EnumWindows` walk.
+        unsafe {
+            let _ = EnumWindows(Some(visit), LPARAM(&mut found as *mut _ as isize));
+        }
+        found
+    }
+
+    /// Full executable path of a running process, or `None` if inaccessible/exited.
+    fn process_exe_path(pid: u32) -> Option<String> {
+        // SAFETY: handle is closed on every exit path and `buffer` is sized before the call.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buffer = [0u16; 1024];
+            let mut size = buffer.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_FORMAT(0),
+                PWSTR(buffer.as_mut_ptr()),
+                &mut size,
+            )
+            .is_ok();
+            let _ = CloseHandle(handle);
+            ok.then(|| String::from_utf16_lossy(&buffer[..size as usize]))
+        }
+    }
+
+    /// Process IDs owning active WASAPI render audio sessions on the default output.
+    fn active_render_audio_pids() -> Vec<u32> {
+        // SAFETY: called from `track` where COM MTA is active; all COM interfaces release on Drop.
+        unsafe {
+            let Ok(enumerator) = crate::com::create::<IMMDeviceEnumerator>(
+                &MMDeviceEnumerator,
+                CLSCTX_ALL,
+            ) else {
+                return Vec::new();
+            };
+            let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+                return Vec::new();
+            };
+            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+                return Vec::new();
+            };
+            let Ok(sessions) = manager.GetSessionEnumerator() else {
+                return Vec::new();
+            };
+            let Ok(count) = sessions.GetCount() else {
+                return Vec::new();
+            };
+            let mut pids = Vec::new();
+            for i in 0..count {
+                let Ok(control) = sessions.GetSession(i) else {
+                    continue;
+                };
+                let Ok(control) = control.cast::<IAudioSessionControl2>() else {
+                    continue;
+                };
+                if control.GetState() != Ok(AudioSessionStateActive) {
+                    continue;
+                }
+                if let Ok(pid) = control.GetProcessId() {
+                    if pid != 0 && !pids.contains(&pid) {
+                        pids.push(pid);
+                    }
+                }
+            }
+            pids
+        }
+    }
+
+    /// Resolves an SMTC `SourceAppUserModelId` to a friendly app name, running executable path
+    /// (for native app icon extraction), and optional visible top-level window title.
+    fn resolve_source_app(aumid: &str, track_title: &str, need_window_title: bool) -> ResolvedApp {
+        // SAFETY: `GetCurrentProcessId` is always safe.
+        let self_pid = unsafe { GetCurrentProcessId() };
+        let procs = snapshot_processes();
+
+        if is_webview_host(aumid) {
+            let ancestors = resolve_webview_ancestors(&procs, self_pid);
+            if ancestors.is_empty() {
+                return ResolvedApp::default();
+            }
+            let parents: HashMap<u32, u32> =
+                procs.iter().map(|(pid, ppid, _)| (*pid, *ppid)).collect();
+            let names: HashMap<u32, String> = procs
+                .iter()
+                .map(|(pid, _, name)| (*pid, name.clone()))
+                .collect();
+            let active_audio_ancestors: Vec<u32> = active_render_audio_pids()
+                .into_iter()
+                .filter_map(|pid| {
+                    if ancestors.contains(&pid) {
+                        Some(pid)
+                    } else {
+                        walk_webview_host(pid, &parents, &names, self_pid)
+                    }
+                })
+                .collect();
+            let windows = visible_windows();
+            let Some((host_pid, window_title)) =
+                pick_webview_host(&ancestors, &active_audio_ancestors, &windows, track_title)
+            else {
+                return ResolvedApp::default();
+            };
+            let exe_path = process_exe_path(host_pid);
+            let app_name = exe_path
+                .as_deref()
+                .map(clean_app_name)
+                .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    names
+                        .get(&host_pid)
+                        .map(|n| clean_app_name(n))
+                        .filter(|name| !name.is_empty())
+                })
+                .unwrap_or_default();
+            return ResolvedApp {
+                app_name,
+                exe_path,
+                window_title,
+            };
+        }
+
+        let mut app_name = clean_app_name(aumid);
+        let pids = match_process_for_source(aumid, &app_name, &procs, self_pid);
+        let exe_path = pids.iter().find_map(|&pid| process_exe_path(pid));
+        if app_name.is_empty() {
+            if let Some(path) = exe_path.as_deref() {
+                app_name = clean_app_name(path);
+            }
+        }
+        let window_title = if need_window_title && !pids.is_empty() {
+            visible_windows()
+                .into_iter()
+                .find(|(pid, _)| pids.contains(pid))
+                .map(|(_, title)| title)
+        } else {
+            None
+        };
+        ResolvedApp {
+            app_name,
+            exe_path,
+            window_title,
+        }
+    }
 
     /// The session Windows says is the current one.
     ///
@@ -437,6 +1012,22 @@ mod platform {
             playing,
             can_next: can(|c| c.IsNextEnabled()),
         };
+        let album = properties
+            .AlbumTitle()
+            .map(|a| a.to_string())
+            .unwrap_or_default();
+        let subtitle = properties
+            .Subtitle()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let resolved = resolve_source_app(
+            &named.source,
+            &named.title,
+            named.artist.trim().is_empty() || named.title.trim().is_empty(),
+        );
+        let app_icon = resolved.exe_path.as_deref().and_then(|path| {
+            covers.app_icon(path, || crate::icons::extract_icon_png(path))
+        });
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |since| since.as_millis() as f64);
@@ -452,18 +1043,32 @@ mod platform {
                 line.LastUpdatedTime().map_or(0, |time| time.UniversalTime),
             )
         });
-        let key = format!("{}\n{}\n{}", named.source, named.title, named.artist);
+        let key = format!(
+            "{}\n{}\n{}\n{}",
+            named.source, resolved.app_name, named.title, named.artist
+        );
         let cover = covers.of(&key, std::time::Instant::now(), || {
             bytes_of(&properties.Thumbnail().ok()?)
         });
-        let artist = named.artist.trim();
+        let title = pick_title(
+            &named.title,
+            resolved.window_title.as_deref(),
+            &resolved.app_name,
+            &title_for(&named),
+        );
+        let artist = pick_subtitle(
+            &title,
+            &named.artist,
+            &album,
+            &subtitle,
+            resolved.window_title.as_deref(),
+            &resolved.app_name,
+            &player_for(&named),
+        );
         Some(Track {
-            title: title_for(&named),
-            artist: if artist.is_empty() {
-                player_for(&named)
-            } else {
-                artist.to_string()
-            },
+            title,
+            artist,
+            app_name: resolved.app_name,
             playing,
             can_next: named.can_next,
             can_previous: can(|c| c.IsPreviousEnabled()),
@@ -477,6 +1082,7 @@ mod platform {
                 .unwrap_or(1.0),
             duration: Some(end - start).filter(|length| *length > 0.0),
             cover,
+            app_icon,
         })
     }
 
@@ -746,6 +1352,113 @@ mod tests {
         assert_eq!(
             title_for(&track("Weightless", "Marconi Union", true)),
             "Weightless"
+        );
+    }
+
+    #[test]
+    fn webview_host_is_detected_and_never_shown_as_an_app_name() {
+        assert!(is_webview_host("msedgewebview2.exe"));
+        assert!(is_webview_host("MSEdgeWebView2.EXE"));
+        assert!(is_webview_host(
+            r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe"
+        ));
+        assert!(!is_webview_host("StreamNook.exe"));
+        assert!(!is_webview_host("msedge.exe"));
+
+        assert_eq!(clean_app_name("msedgewebview2.exe"), "");
+        assert_eq!(clean_app_name(r"C:\Apps\StreamNook\StreamNook.exe"), "StreamNook");
+        assert_eq!(clean_app_name("Spotify.exe"), "Spotify");
+        assert_eq!(clean_app_name("chrome.exe"), "Chrome");
+        assert_eq!(
+            clean_app_name("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"),
+            "Apple Music"
+        );
+    }
+
+    #[test]
+    fn webview_process_tree_unwraps_to_real_host_app() {
+        let procs = vec![
+            (100, 1, "explorer.exe".to_string()),
+            (200, 100, "StreamNook.exe".to_string()),
+            (201, 200, "msedgewebview2.exe".to_string()),
+            (202, 201, "msedgewebview2.exe".to_string()),
+            (300, 100, "OtherHost.exe".to_string()),
+            (301, 300, "msedgewebview2.exe".to_string()),
+            (400, 100, "flashrail.exe".to_string()),
+            (401, 400, "msedgewebview2.exe".to_string()),
+        ];
+        let ancestors = resolve_webview_ancestors(&procs, 400);
+        assert_eq!(ancestors, vec![200, 300], "skips self and deduplicates hosts");
+
+        let windows = vec![
+            (300, "Inbox - OtherHost".to_string()),
+            (200, "shroud - StreamNook".to_string()),
+        ];
+        // Title match beats Z-order.
+        assert_eq!(
+            pick_webview_host(&ancestors, &[], &windows, "shroud"),
+            Some((200, Some("shroud - StreamNook".to_string())))
+        );
+        // Active audio ancestor beats Z-order when title does not match.
+        assert_eq!(
+            pick_webview_host(&ancestors, &[200], &windows, "VALORANT"),
+            Some((200, Some("shroud - StreamNook".to_string())))
+        );
+        // Falls back to topmost visible host window when neither title nor audio distinguishes.
+        assert_eq!(
+            pick_webview_host(&ancestors, &[], &windows, "Unrelated"),
+            Some((300, Some("Inbox - OtherHost".to_string())))
+        );
+    }
+
+    #[test]
+    fn subtitle_and_title_fall_back_through_album_subtitle_window_and_app_name() {
+        assert_eq!(
+            pick_subtitle("Track", "Artist", "Album", "Sub", None, "Spotify", "Spotify"),
+            "Artist"
+        );
+        assert_eq!(
+            pick_subtitle("Track", "", "Midnight Album", "Sub", None, "Spotify", "Spotify"),
+            "Midnight Album"
+        );
+        assert_eq!(
+            pick_subtitle("Track", "", "Track", "Live Session", None, "Spotify", "Spotify"),
+            "Live Session",
+            "album equal to title is skipped for distinct subtitle"
+        );
+        assert_eq!(
+            pick_subtitle(
+                "Playing VALORANT",
+                "",
+                "",
+                "",
+                Some("shroud - StreamNook"),
+                "StreamNook",
+                "msedgewebview2"
+            ),
+            "shroud"
+        );
+        assert_eq!(
+            pick_subtitle(
+                "shroud",
+                "",
+                "",
+                "",
+                Some("shroud - StreamNook"),
+                "StreamNook",
+                "msedgewebview2"
+            ),
+            "StreamNook",
+            "avoids repeating the title when window detail matches title"
+        );
+        assert_eq!(
+            pick_subtitle("Untitled", "", "", "", None, "", "msedgewebview2"),
+            "Media",
+            "never surfaces raw msedgewebview2"
+        );
+        assert_eq!(
+            pick_title("", Some("shroud - StreamNook"), "StreamNook", "msedgewebview2"),
+            "shroud"
         );
     }
 }

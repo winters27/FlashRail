@@ -1,6 +1,7 @@
 //! The cover of what is playing: a small square cut from the picture the player hands over, and
 //! the colour it reads as. Read once for a track, not once a reading.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,31 @@ impl Cover {
             .collect();
         Some(Self { bgra, tone })
     }
+
+    /// An application icon (`bytes` as PNG or similar), resized to [`SIDE`] with straight alpha
+    /// preserved so transparent icon silhouettes and corner badges composite cleanly.
+    pub fn from_icon(bytes: &[u8]) -> Option<Self> {
+        let picture = image::load_from_memory(bytes).ok()?;
+        if picture.width() == 0 || picture.height() == 0 {
+            return None;
+        }
+        let rgba = picture
+            .resize_exact(SIDE, SIDE, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        let tone = tone_of(
+            rgba.pixels()
+                .filter(|pixel| pixel.0[3] >= 64)
+                .map(|pixel| [pixel.0[0], pixel.0[1], pixel.0[2]]),
+        );
+        let bgra = rgba
+            .pixels()
+            .flat_map(|pixel| {
+                let [red, green, blue, alpha] = pixel.0;
+                [blue, green, red, alpha]
+            })
+            .collect();
+        Some(Self { bgra, tone })
+    }
 }
 
 /// The colour `pixels` read as: the mean of them all, each counted by how vivid it is, so a small
@@ -77,11 +103,17 @@ struct Kept {
     cover: Option<Arc<Cover>>,
 }
 
-/// The cover of the track last read.
+/// The cover of the track last read, plus per-executable extracted app icons.
 #[derive(Default)]
 pub struct Covers {
     kept: Mutex<Option<Kept>>,
+    /// Extracted app icons keyed by lowercase executable path (cached at most once per app,
+    /// bounded to keep idle and active memory tiny).
+    app_icons: Mutex<HashMap<String, Option<Arc<Cover>>>>,
 }
+
+/// Most distinct app icons kept in memory before recycling the small cache.
+const MAX_APP_ICONS: usize = 32;
 
 impl Covers {
     /// The cover of `track`, `picture` read for it unless the one kept is settled. The same
@@ -110,6 +142,32 @@ impl Covers {
             cover: cover.clone(),
         });
         cover
+    }
+
+    /// The extracted application icon for `exe_path`, cached at most once per path
+    /// (including misses) with no lock held during extraction.
+    pub fn app_icon(
+        &self,
+        exe_path: &str,
+        extract: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<Arc<Cover>> {
+        let key = exe_path.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        {
+            let cache = self.app_icons.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(found) = cache.get(&key) {
+                return found.clone();
+            }
+        }
+        let icon = extract().as_deref().and_then(Cover::from_icon).map(Arc::new);
+        let mut cache = self.app_icons.lock().unwrap_or_else(|p| p.into_inner());
+        if cache.len() >= MAX_APP_ICONS {
+            cache.clear();
+        }
+        cache.insert(key, icon.clone());
+        icon
     }
 }
 
@@ -187,5 +245,61 @@ mod tests {
         assert!(covers.of("two", settled, || read(&red)).is_some());
         assert_eq!(reads.get(), 4, "a settled cover is not read again");
         assert_eq!(covers.of("three", settled, || None), None);
+    }
+
+    #[test]
+    fn from_icon_preserves_alpha_and_ignores_transparent_border_for_tone() {
+        let drawn = image::RgbaImage::from_fn(32, 32, |x, y| {
+            if (8..24).contains(&x) && (8..24).contains(&y) {
+                image::Rgba([30, 210, 90, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        drawn
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("an icon png");
+        let icon = Cover::from_icon(&png.into_inner()).expect("icon cover");
+        assert_eq!(icon.bgra.len(), (SIDE * SIDE * 4) as usize);
+        assert_eq!(icon.bgra[3], 0, "transparent corner preserves zero alpha");
+        let mid = ((SIDE / 2 * SIDE + SIDE / 2) * 4) as usize;
+        assert_eq!(icon.bgra[mid + 3], 255, "opaque center stays opaque");
+        let [r, g, b] = icon.tone;
+        assert!(g > 180 && r < 60 && b < 120, "tone comes from visible pixels: {r} {g} {b}");
+    }
+
+    #[test]
+    fn app_icon_is_extracted_at_most_once_per_path_case_insensitively() {
+        let covers = Covers::default();
+        let calls = Cell::new(0);
+        let green = picture(16, 16, |_, _| [30, 210, 90]);
+        let first = covers
+            .app_icon(r"C:\Apps\StreamNook.exe", || {
+                calls.set(calls.get() + 1);
+                Some(green.clone())
+            })
+            .expect("first icon");
+        let second = covers
+            .app_icon(r"c:\apps\streamnook.exe", || {
+                calls.set(calls.get() + 1);
+                Some(green.clone())
+            })
+            .expect("cached icon");
+        assert_eq!(calls.get(), 1);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(covers
+            .app_icon(r"C:\Apps\Missing.exe", || {
+                calls.set(calls.get() + 1);
+                None
+            })
+            .is_none());
+        assert!(covers
+            .app_icon(r"C:\Apps\Missing.exe", || {
+                calls.set(calls.get() + 1);
+                Some(green)
+            })
+            .is_none());
+        assert_eq!(calls.get(), 2, "misses are cached too");
     }
 }

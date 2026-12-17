@@ -218,3 +218,57 @@ fn a_press_the_player_refuses_says_why_and_shows_how_it_stands(cx: &mut TestAppC
     assert_eq!(plays(&mut launcher), Some(true));
     assert_eq!(status(&mut launcher), "the player would not pause");
 }
+
+fn solid_cover(shade: u8) -> Arc<flashrail_core::media::cover::Cover> {
+    let side = flashrail_core::media::cover::SIDE;
+    Arc::new(flashrail_core::media::cover::Cover {
+        bgra: vec![shade; (side * side * 4) as usize],
+        tone: [shade; 3],
+    })
+}
+
+#[gpui::test]
+fn an_app_icon_replaces_the_generic_note_when_no_cover_is_present(cx: &mut TestAppContext) {
+    let brain = brain_with(vec![card(PLAYING, 12)]);
+    brain.set_media(Ok(Some(Track {
+        title: "Playing VALORANT".into(),
+        artist: "shroud".into(),
+        app_name: "StreamNook".into(),
+        cover: None,
+        app_icon: Some(solid_cover(180)),
+        ..song(true)
+    })));
+    let launcher = open_over(cx, brain);
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        launcher.cx.debug_bounds("media-app-tile").is_some(),
+        "app icon tile renders when cover is absent and app_icon is present"
+    );
+    assert!(
+        launcher.cx.debug_bounds("media-app-badge").is_none(),
+        "corner badge is not drawn when app icon is already the main tile"
+    );
+}
+
+#[gpui::test]
+fn a_cover_with_an_app_icon_draws_the_corner_badge(cx: &mut TestAppContext) {
+    let brain = brain_with(vec![card(PLAYING, 12)]);
+    brain.set_media(Ok(Some(Track {
+        title: "Midnight City".into(),
+        artist: "M83".into(),
+        app_name: "Spotify".into(),
+        cover: Some(solid_cover(90)),
+        app_icon: Some(solid_cover(200)),
+        ..song(true)
+    })));
+    let launcher = open_over(cx, brain);
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        launcher.cx.debug_bounds("media-app-badge").is_some(),
+        "corner app-icon badge renders when both cover and app_icon are present"
+    );
+    assert!(
+        launcher.cx.debug_bounds("media-app-tile").is_none(),
+        "fallback app tile is not drawn when cover art is present"
+    );
+}

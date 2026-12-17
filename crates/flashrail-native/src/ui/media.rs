@@ -36,6 +36,8 @@ pub struct Taken {
     pub redraw: bool,
     /// The cover no longer drawn, for its texture to be let go.
     pub gone: Option<Arc<RenderImage>>,
+    /// The app icon no longer drawn, for its texture to be let go.
+    pub gone_app_icon: Option<Arc<RenderImage>>,
     /// How long until the next reading.
     pub next: Duration,
 }
@@ -68,6 +70,18 @@ impl Media {
             let drawn = cover.as_deref().map(cover_picture);
             std::mem::replace(&mut self.playing.cover, drawn)
         };
+        let before_icon = self
+            .playing
+            .track
+            .as_ref()
+            .and_then(|track| track.app_icon.clone());
+        let app_icon = track.as_ref().and_then(|track| track.app_icon.clone());
+        let gone_app_icon = if before_icon == app_icon {
+            None
+        } else {
+            let drawn = app_icon.as_deref().map(cover_picture);
+            std::mem::replace(&mut self.playing.app_icon, drawn)
+        };
         let moving = track.as_ref().is_some_and(|track| track.playing);
         let redraw = moving || !self.playing.heard || self.playing.track != track;
         self.playing.track = track;
@@ -75,6 +89,7 @@ impl Media {
         Taken {
             redraw,
             gone,
+            gone_app_icon,
             next: EVERY,
         }
     }
@@ -182,5 +197,26 @@ mod tests {
         assert!(next.redraw && next.gone.is_some());
         assert!(media.take(Ok(None), 0, start).gone.is_some());
         assert!(media.playing.cover.is_none());
+    }
+
+    #[test]
+    fn a_new_app_icon_lets_the_last_go_independently_of_cover() {
+        let iconed = |shade: u8| Track {
+            app_icon: Some(Arc::new(Cover {
+                bgra: vec![shade; (SIDE * SIDE * 4) as usize],
+                tone: [shade; 3],
+            })),
+            ..song(false)
+        };
+        let start = Instant::now();
+        let mut media = Media::default();
+        assert!(media.take(Ok(Some(iconed(20))), 0, start).redraw);
+        assert!(media.playing.app_icon.is_some());
+        let same = media.take(Ok(Some(iconed(20))), 0, start);
+        assert!(!same.redraw && same.gone_app_icon.is_none());
+        let next = media.take(Ok(Some(iconed(120))), 0, start);
+        assert!(next.redraw && next.gone_app_icon.is_some());
+        assert!(media.take(Ok(None), 0, start).gone_app_icon.is_some());
+        assert!(media.playing.app_icon.is_none());
     }
 }

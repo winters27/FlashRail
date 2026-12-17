@@ -1539,6 +1539,27 @@ fn bitmap_png(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Vec<u8>>
     encode_png(&pixels, width as u32, height as u32)
 }
 
+/// Extracts raw PNG bytes for an executable's icon (at [`ICON_PIXELS`] when available,
+/// falling back to the shell's composited icon). Returns `None` if no icon is available.
+#[cfg(windows)]
+pub fn extract_icon_png(path: &str) -> Option<Vec<u8>> {
+    use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+    let _apartment = ensure_com();
+    let hicon = icon_at_size(path, 0).or_else(|| composited_icon(path))?;
+    let png = icon_to_png(hicon);
+    // SAFETY: `hicon` came from `icon_at_size` or `composited_icon` and is not used again.
+    unsafe {
+        let _ = DestroyIcon(hicon);
+    }
+    png
+}
+
+#[cfg(not(windows))]
+pub fn extract_icon_png(_path: &str) -> Option<Vec<u8>> {
+    None
+}
+
 #[cfg(windows)]
 fn extract(
     path: &str,

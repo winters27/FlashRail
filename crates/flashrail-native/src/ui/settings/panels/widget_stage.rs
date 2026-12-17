@@ -278,6 +278,9 @@ fn follow_media(view: &mut SettingsView, cx: &mut Context<SettingsView>) {
                     if let Some(cover) = taken.gone {
                         cx.drop_image(cover, None);
                     }
+                    if let Some(icon) = taken.gone_app_icon {
+                        cx.drop_image(icon, None);
+                    }
                     if taken.redraw {
                         cx.notify();
                     }
