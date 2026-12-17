@@ -1264,6 +1264,19 @@ pub fn stays(core: &'static Core, stamped: u64, now: Instant) -> bool {
         && core.stay_open.takes_back(now)
 }
 
+/// The launcher lost the keyboard and stays on the screen without it (held, or kept up by the
+/// setting): the file index goes back to waiting as it does while the launcher is hidden, so a
+/// launcher left up behind other windows does not keep it reading every change on the disk.
+pub fn kept_away(core: &'static Core) {
+    core.file_index.hide();
+}
+
+/// The launcher has the keyboard again: the file index reads changes as they come, as it does
+/// from every summon.
+pub fn regained(core: &'static Core) {
+    core.file_index.summon();
+}
+
 /// Whether the window in front keeps the keyboard however it came by it: one of a program run as
 /// administrator, over which Windows hides the keys and buttons [`Leaving`] is read from, or one
 /// that owns the whole display.

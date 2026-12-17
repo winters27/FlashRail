@@ -60,6 +60,7 @@ in_child!(
     clicking_away_dismisses_once,
     a_program_taking_the_keyboard_leaves_the_launcher_up,
     a_summon_as_another_programs_window_appears_takes_the_keyboard,
+    a_keyboard_lost_without_a_message_puts_the_launcher_away,
     autohide_off_keeps_it_and_the_key_brings_it_forward,
     typing_searches_and_enter_opens_the_selected_row,
     the_brains_own_search_answers,
@@ -164,6 +165,10 @@ const CASES: &[(&str, fn())] = &[
     (
         "launcher::a_summon_as_another_programs_window_appears_takes_the_keyboard",
         a_summon_as_another_programs_window_appears_takes_the_keyboard,
+    ),
+    (
+        "launcher::a_keyboard_lost_without_a_message_puts_the_launcher_away",
+        a_keyboard_lost_without_a_message_puts_the_launcher_away,
     ),
     (
         "launcher::autohide_off_keeps_it_and_the_key_brings_it_forward",

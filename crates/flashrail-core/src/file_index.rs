@@ -367,14 +367,24 @@ impl FileIndex {
         }
     }
 
+    /// The launcher is up with the keyboard: changes are read as they come. Told once a showing,
+    /// however often it is said.
     pub fn summon(&self) {
-        self.shown.store(true, Ordering::Release);
-        self.send_mail(Mail::Summon);
+        if !self.shown.swap(true, Ordering::AcqRel) {
+            self.send_mail(Mail::Summon);
+        }
     }
 
+    /// The launcher is hidden, or up without the keyboard: changes are read in batches.
     pub fn hide(&self) {
-        self.shown.store(false, Ordering::Release);
-        self.send_mail(Mail::Hide);
+        if self.shown.swap(false, Ordering::AcqRel) {
+            self.send_mail(Mail::Hide);
+        }
+    }
+
+    /// Whether the index reads changes as they come, for a launcher up with the keyboard.
+    pub fn is_shown(&self) -> bool {
+        self.shown.load(Ordering::Acquire)
     }
 
     pub fn trim(&self, level: Trim) {
@@ -710,13 +720,9 @@ impl FileIndex {
         prev_gen: &mut u64,
         prev_settled: &mut bool,
     ) {
-        if let Ok(parts) = engine.index.parts(platform) {
-            self.entries.store(
-                parts.base_entries.saturating_add(parts.changed),
-                Ordering::Release,
-            );
-            self.private_bytes.store(parts.private, Ordering::Release);
-        }
+        let tally = engine.index.tally();
+        self.entries.store(tally.entries, Ordering::Release);
+        self.private_bytes.store(tally.private, Ordering::Release);
         self.mapped_bytes
             .store(platform.storage.mapped_bytes(), Ordering::Release);
         let gen = engine.index.published_generation();

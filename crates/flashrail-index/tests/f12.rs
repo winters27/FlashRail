@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use flashrail_index::engine::build;
-use flashrail_index::engine::index::{Bounds, Index, Listed, Scope, UnitBatch, UnitMeta};
+use flashrail_index::engine::index::{Bounds, Index, Job, Listed, Scope, UnitBatch, UnitMeta};
 use flashrail_index::engine::publish::Row;
 use flashrail_index::engine::records::{
     self, Commit, Entry, Header, Kind, Outcome, Repl, REPL_FIXED,
@@ -844,6 +844,77 @@ fn churn(
         keys.push(made);
     }
     keys
+}
+
+/// The tally the app reads at every wake, taken from memory alone, gives the entries and private
+/// bytes the full readout of the parts does, before a change tail, along one, and after the
+/// rewrite that folds it.
+#[test]
+fn the_tally_equals_the_parts_it_stands_for() {
+    let mut fake = Fake::new(23);
+    let (mut index, mut world) = based(&mut fake, 3, 4);
+    let folder = *world.folders.keys().nth(1).expect("a folder");
+    let same = |index: &Index, fake: &Fake, when: &str| {
+        let parts = index.parts(fake).expect("the parts");
+        let tally = index.tally();
+        assert_eq!(
+            (tally.entries, tally.private),
+            (parts.base_entries + parts.changed, parts.private),
+            "{when}"
+        );
+        assert!(tally.entries > 0, "{when}: no entries counted");
+    };
+    same(&index, &fake, "the base alone");
+    churn(&mut index, &mut fake, &mut world, folder, 40, 0);
+    let made = world.mkdir(folder, "kept");
+    world.put(made, file("y.dat", 1, 1));
+    batch(
+        &mut index,
+        &mut fake,
+        vec![world.listing(folder), world.listing(made)],
+    )
+    .expect("a batch");
+    assert!(
+        index.parts(&fake).expect("the parts").changed > 0,
+        "nothing changed"
+    );
+    same(&index, &fake, "along a change tail");
+    index.start(false);
+    finish_job(&mut index, &mut fake);
+    same(&index, &fake, "after the rewrite");
+}
+
+/// While the launcher shows, the churn that makes a rewrite due asks none, so no wake walks every
+/// folder with records for its live bytes; the first wake after the hide asks it.
+#[test]
+fn a_rewrite_is_asked_once_the_launcher_hides() {
+    let mut fake = Fake::new(29);
+    let mut world = World::new();
+    let folder = world.mkdir(ROOT, "D000");
+    for one in 0..4 {
+        world.put(folder, file(&format!("f{one:05}.txt"), 1, 1000 + one));
+    }
+    let bounds = Bounds {
+        rewrite_floor: 1,
+        ..small_bounds()
+    };
+    let mut index = Index::open(&mut fake, 1, scope(), bounds, vec![meta()]).expect("open");
+    batch(&mut index, &mut fake, world.all()).expect("the first batch");
+    rebuild(&mut index, &mut fake);
+    index.show();
+    churn(&mut index, &mut fake, &mut world, folder, 40, 0);
+    index.retry(&mut fake).expect("a wake");
+    assert!(
+        !matches!(index.job(), Some(Job::Rewrite { .. })),
+        "a rewrite was asked while the launcher showed"
+    );
+    index.hide();
+    index.retry(&mut fake).expect("a wake");
+    assert!(
+        matches!(index.job(), Some(Job::Rewrite { .. })),
+        "the hide's first wake asked no rewrite: {:?}",
+        index.job()
+    );
 }
 
 /// Folders made and removed inside an indexed folder (an archive extracted and deleted) never

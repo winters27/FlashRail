@@ -72,6 +72,10 @@ pub trait Brain: Send + Sync + 'static {
     /// A program took the keyboard by itself at dismissal count `stamped`: whether the launcher
     /// stays up and takes it back.
     fn stays(&self, stamped: u64) -> bool;
+    /// The launcher lost the keyboard and stays on the screen without it.
+    fn kept_away(&self) {}
+    /// The launcher has the keyboard again.
+    fn regained(&self) {}
     /// The dismissal count now, stamped when the window loses the keyboard.
     fn stamp(&self) -> u64;
     /// Which screen a summon puts the launcher on.
@@ -582,6 +586,14 @@ impl Brain for CoreBrain {
 
     fn stays(&self, stamped: u64) -> bool {
         flashrail_core::summon::stays(self.0, stamped, std::time::Instant::now())
+    }
+
+    fn kept_away(&self) {
+        flashrail_core::summon::kept_away(self.0);
+    }
+
+    fn regained(&self) {
+        flashrail_core::summon::regained(self.0);
     }
 
     fn stamp(&self) -> u64 {
