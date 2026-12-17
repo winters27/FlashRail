@@ -367,6 +367,7 @@ fn the_only_key_refused_now_is_refilled() {
 
     let refilled = add(core, &google_key('b'));
     let asked = served.join().expect("served");
+    assert_eq!(asked.len(), 3, "the held key was not checked again");
     assert!(asked[2].contains(&format!("Bearer {}", google_key('a'))), "{}", asked[2]);
     assert_eq!((refilled.verdict, refilled.saved), (Verdict::Accepted, true));
     assert_eq!(refilled.provider_id.as_deref(), Some("google"));
