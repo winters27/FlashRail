@@ -1020,12 +1020,32 @@ impl Chat {
         }
     }
 
+    /// What the next request sends: the open conversation, less any question the model declined.
     fn context(&self) -> Vec<Message> {
         self.held
             .lock()
             .ok()
-            .and_then(|held| held.open.as_ref().map(|open| open.messages.clone()))
+            .and_then(|held| {
+                held.open
+                    .as_ref()
+                    .map(|open| open.messages.iter().filter(|message| !message.declined).cloned().collect())
+            })
             .unwrap_or_default()
+    }
+
+    /// Marks the question being asked as declined, so no later request sends it. Only while its
+    /// conversation is still the one being asked: a chat begun meanwhile is left alone.
+    fn declined(&self) {
+        let Ok(mut held) = self.held.lock() else {
+            return;
+        };
+        let asking = held.asking.clone();
+        let Some(open) = held.open.as_mut().filter(|open| asking.as_deref() == Some(open.id.as_str())) else {
+            return;
+        };
+        if let Some(question) = open.messages.iter_mut().rev().find(|message| message.role == "user") {
+            question.declined = true;
+        }
     }
 
     fn session(&self) -> Option<String> {
@@ -1503,6 +1523,10 @@ async fn over_http(
                 super::catalog::facts::learn_refusal(facts, service, &provider.model, &refusal, verdict, now)
             });
             Err(refused.sentence)
+        }
+        Err(super::openai::AskFailure::Declined(why)) => {
+            core.chat.declined();
+            Err(why)
         }
         Err(super::openai::AskFailure::Other(why)) => Err(why),
     };
@@ -2832,6 +2856,7 @@ mod tests {
                 tool_call_id: None,
                 attachments: Vec::new(),
                 parts: Vec::new(),
+                declined: false,
                 replay: Vec::new(),
             }
         }

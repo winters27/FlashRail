@@ -57,7 +57,7 @@ pub async fn ask(
 ) -> Result<Said, String> {
     ask_heard(client, provider, messages, offer, give_up, on_piece).await.map_err(|failure| match failure {
         AskFailure::Refused(refused) => refused.sentence,
-        AskFailure::Other(said) => said,
+        AskFailure::Declined(said) | AskFailure::Other(said) => said,
     })
 }
 

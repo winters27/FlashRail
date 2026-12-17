@@ -372,6 +372,23 @@ fn an_overloaded_api_is_tried_three_times() {
 }
 
 #[test]
+fn a_stop_during_a_wait_ends_the_question_at_once() {
+    let (_temp, core) = fresh();
+    let busy = refused(529, &error("overloaded_error", "Overloaded"), "retry-after: 5\r\n");
+    let (port, served) = answering_each(vec![busy]);
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        ai::ai_stop(core);
+    });
+    let began = std::time::Instant::now();
+    assert_eq!(block(core, chat::ask(core, &claude(port), "hello", Vec::new())), Ok(String::new()));
+    let took = began.elapsed();
+    stopper.join().expect("stopped");
+    assert!(took < std::time::Duration::from_secs(4), "the five-second wait ends with the stop, took {took:?}");
+    assert_eq!(served.join().expect("served").len(), 1, "nothing is asked once stopped");
+}
+
+#[test]
 fn a_declined_question_says_so() {
     let (_temp, core) = fresh();
     let declined = stream(&[
@@ -383,14 +400,25 @@ fn a_declined_question_says_so() {
             "usage": { "output_tokens": 3 } }),
         stop(),
     ]);
-    let (port, served) = answering_each(vec![declined]);
-    let said = block(core, chat::ask(core, &claude(port), "hello", Vec::new())).expect_err("declined");
+    let (port, served) = answering_each(vec![declined, answer("Fine.", "sig-2", "Here is a safer way.", &[])]);
+    let said = block(core, chat::ask(core, &claude(port), "the declined question", Vec::new())).expect_err("declined");
     assert!(said.starts_with("Claude declined to answer this."), "{said}");
-    served.join().expect("served");
     let turns = core.chat.transcript();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].role, "user");
     assert_eq!(verdict(core), None);
+
+    assert_eq!(
+        block(core, chat::ask(core, &claude(port), "a reworded one", Vec::new())),
+        Ok("Here is a safer way.".to_string())
+    );
+    let asked = served.join().expect("served");
+    assert_eq!(asked.len(), 2);
+    let sent = body_of(&asked[1])["messages"].to_string();
+    assert!(sent.contains("a reworded one"), "{sent}");
+    assert!(!sent.contains("the declined question"), "a declined question is never sent again: {sent}");
+    let texts: Vec<String> = core.chat.transcript().into_iter().map(|turn| turn.text).collect();
+    assert_eq!(texts, ["the declined question", "a reworded one", "Here is a safer way."], "the conversation still shows it");
 }
 
 #[test]

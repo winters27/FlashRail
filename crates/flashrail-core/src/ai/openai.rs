@@ -93,6 +93,10 @@ pub struct Message {
     /// with no parts, which draws as it always did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part>,
+    /// A question the model declined to answer. The conversation still shows it, and no later
+    /// request sends it, where it would only be declined again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declined: bool,
     /// The blocks an Anthropic answer arrived as, kept only for the rest of its turn so the
     /// next request can send them back unchanged. Never written to disk.
     #[serde(skip)]
@@ -200,6 +204,7 @@ impl Message {
             tool_call_id: None,
             attachments: Vec::new(),
             parts: Vec::new(),
+            declined: false,
             replay: Vec::new(),
         }
     }
@@ -249,6 +254,7 @@ impl Message {
             tool_call_id: None,
             attachments: Vec::new(),
             parts: Vec::new(),
+            declined: false,
             replay: Vec::new(),
         }
     }
@@ -262,6 +268,7 @@ impl Message {
             tool_call_id: Some(id.into()),
             attachments: Vec::new(),
             parts: Vec::new(),
+            declined: false,
             replay: Vec::new(),
         }
     }
@@ -603,7 +610,7 @@ pub async fn ask(
         .await
         .map_err(|failure| match failure {
             AskFailure::Refused(refused) => refused.sentence,
-            AskFailure::Other(said) => said,
+            AskFailure::Declined(said) | AskFailure::Other(said) => said,
         })
 }
 
@@ -619,6 +626,9 @@ pub struct Refused {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskFailure {
     Refused(Refused),
+    /// The model declined the question: the sentence saying so. Asking it again in the same
+    /// conversation would be declined again.
+    Declined(String),
     Other(String),
 }
 
@@ -1068,6 +1078,17 @@ mod tests {
             assert!(!saved.contains("sig") && !saved.contains("replay"), "{saved}");
             let read: Message = serde_json::from_str(&saved).expect("read back");
             assert!(read.replay.is_empty());
+        }
+
+        #[test]
+        fn a_declined_question_stays_declined_when_reopened() {
+            let asked = serde_json::to_string(&Message::user("hi")).expect("saved");
+            assert!(!asked.contains("declined"), "an ordinary question is written as before: {asked}");
+            let mut declined = Message::user("hi");
+            declined.declined = true;
+            let saved = serde_json::to_string(&declined).expect("saved");
+            let read: Message = serde_json::from_str(&saved).expect("read back");
+            assert!(read.declined, "{saved}");
         }
 
         #[test]

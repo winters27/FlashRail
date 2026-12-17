@@ -425,9 +425,9 @@ impl Reply {
     /// The whole answer: its words and thinking, the calls it asks for, and every block as it
     /// arrived, for the next request of this turn. A declined answer is the sentence saying so;
     /// an answer cut short asks for nothing to be run.
-    pub fn finish(self) -> Result<Said, String> {
+    pub fn finish(self) -> Result<Said, AskFailure> {
         if self.stop.as_deref() == Some("refusal") {
-            return Err(words::declined(self.category.as_deref()));
+            return Err(AskFailure::Declined(words::declined(self.category.as_deref())));
         }
         let cut = self.cut;
         let replay: Vec<Value> = self.blocks.into_values().map(Block::finished).collect();
@@ -531,11 +531,10 @@ pub fn wait_before(attempt: u32, retry_after_ms: Option<&str>, retry_after: Opti
         .and_then(|ms| ms.trim().parse::<f64>().ok())
         .map(|ms| ms / 1000.0)
         .or_else(|| retry_after.and_then(|seconds| seconds.trim().parse::<f64>().ok()))
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .map(Duration::from_secs_f64);
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
     match asked {
-        Some(wait) if wait > LONGEST_ASKED_WAIT => None,
-        Some(wait) => Some(wait),
+        Some(seconds) if seconds > LONGEST_ASKED_WAIT.as_secs_f64() => None,
+        Some(seconds) => Some(Duration::from_secs_f64(seconds)),
         None => Some(backoff(attempt)),
     }
 }
@@ -567,7 +566,7 @@ fn stopped(reply: Reply, first: Option<Instant>) -> Said {
 }
 
 fn finished(reply: Reply, first: Option<Instant>) -> Result<Said, AskFailure> {
-    let mut said = reply.finish().map_err(AskFailure::Other)?;
+    let mut said = reply.finish()?;
     said.generating_ms = since(first);
     Ok(said)
 }
@@ -1116,7 +1115,7 @@ mod tests {
         declined.take(Event::Opened { at: 0, block: json!({ "type": "text", "text": "" }) });
         declined.take(Event::Text { at: 0, text: "Sure, here".into() });
         declined.take(Event::Ending { stop: Some("refusal".into()), category: Some("cyber".into()), counts: Counts::default() });
-        assert_eq!(declined.finish().expect_err("declined"), words::declined(Some("cyber")));
+        assert_eq!(declined.finish().expect_err("declined"), AskFailure::Declined(words::declined(Some("cyber"))));
     }
 
     #[test]
@@ -1176,6 +1175,7 @@ mod tests {
         assert_eq!(wait_before(0, None, Some("10")), Some(Duration::from_secs(10)));
         assert_eq!(wait_before(0, None, Some("11")), None, "a long wait is not sat through");
         assert_eq!(wait_before(0, Some("60000"), None), None);
+        assert_eq!(wait_before(0, Some("1e300"), None), None, "a wait no clock can hold is too long, not a crash");
         assert_eq!(wait_before(0, None, Some("soon")), Some(Duration::from_millis(500)));
         assert_eq!(wait_before(1, None, None), Some(Duration::from_secs(1)));
         assert_eq!(backoff(2), Duration::from_secs(2));
