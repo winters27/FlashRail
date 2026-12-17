@@ -2775,6 +2775,9 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active == PanelId::Ai && panel != PanelId::Ai && self.panels.ai.instructions.dirty {
+            panels::ai_keys::save_instructions(self, cx);
+        }
         self.active = panel;
         self.drawer_open = false;
         self.open_select = None;

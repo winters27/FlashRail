@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flashrail_core::ai::catalog::effort;
 use flashrail_core::ai::catalog::offers::{self, OfferInputs};
 use flashrail_core::ai::catalog::{
     plans, words, KeyButton, KeyCard, KeyCheck, KeyFacts, ListedModel, Listing, Plan, PlanSource,
@@ -629,6 +630,8 @@ const SHOTS: &[ShotSpec] = &[
     ai_shot("52_ai_refused_dark", Theme::Spectral, None),
     ai_shot("53_ai_still_checking_dark", Theme::Spectral, None),
     ai_shot("54_ai_custom_form_dark", Theme::Spectral, Some(RowAnchor::AiKey)),
+    ai_shot("55_ai_instructions_dark", Theme::Spectral, Some(RowAnchor::AiInstructions)),
+    ai_shot("56_ai_instructions_light", Theme::FrostLight, Some(RowAnchor::AiInstructions)),
 ];
 
 const fn ai_shot(name: &'static str, theme: Theme, anchor: Option<RowAnchor>) -> ShotSpec {
@@ -1358,6 +1361,17 @@ fn preview_card(
         Service::ClaudeCode => words::place_claude_code(),
         _ => words::key_ending(&provider.api_key[provider.api_key.len().saturating_sub(4)..]),
     };
+    let default_access = offers
+        .iter()
+        .find(|offer| offer.default)
+        .map(|offer| &offer.access);
+    let effort_band = effort::band_for(
+        provider,
+        &provider.model,
+        provider.effort,
+        Some(&facts),
+        default_access,
+    );
     KeyCard {
         provider_id: provider.id.clone(),
         service,
@@ -1370,7 +1384,7 @@ fn preview_card(
         default_model,
         notice: None,
         offers,
-        effort: None,
+        effort: effort_band,
     }
 }
 
@@ -1465,7 +1479,10 @@ fn seed_ai_shot(brain: &FakeSettingsBrain, view: &mut SettingsView, shot: &str) 
             source: PlanSource::Said,
         });
         (vec![google], vec![card])
-    } else if shot.contains("_three_keys_") || shot.contains("_spending_") {
+    } else if shot.contains("_three_keys_")
+        || shot.contains("_spending_")
+        || shot.contains("_instructions_")
+    {
         let openai = preview_provider(
             "openai",
             preview_key_ending("sk-", 'y', 48, OPENAI_TAIL),
@@ -1578,6 +1595,13 @@ fn ai_shot_state(
         state.custom_address.update(cx, |field, cx| {
             field.set_value("https://ai.example.com/v1", window, cx)
         });
+    } else if shot.contains("_instructions_") {
+        let draft = "I'm a nurse in Ohio. Keep answers short, practical, and in plain words.";
+        state
+            .instructions
+            .input
+            .update(cx, |field, cx| field.set_value(draft, window, cx));
+        state.instructions.dirty = true;
     }
     cx.notify();
 }

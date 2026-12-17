@@ -20,6 +20,8 @@ const HINT_TEXT: f32 = 11.5;
 const HINT_LINE: f32 = 16.0;
 const FIELD_PAD_Y: f32 = 12.0;
 const STACK_GAP: f32 = 8.0;
+const FOOTER_HEIGHT: f32 = 30.0;
+const FOOTER_GAP: f32 = 12.0;
 const SEARX_WIDTH: f32 = 340.0;
 const BANNER_PAD_B: f32 = 14.0;
 
@@ -66,6 +68,7 @@ pub fn render(
 
     let counter = view.panels.ai.instructions.counter(cx);
     let instructions_dirty = view.panels.ai.instructions.dirty;
+    let instructions_saved = view.panels.ai.instructions.saved_flash;
     let has_claude_code = ai
         .providers
         .iter()
@@ -77,6 +80,61 @@ pub fn render(
             .iter()
             .any(|c| c.service == Service::ClaudeCode);
     let e_save_inst = cx.entity().downgrade();
+    let instructions_footer = div()
+        .w_full()
+        .min_h(px(FOOTER_HEIGHT))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(FOOTER_GAP))
+        .debug_selector(|| "ai-instructions-footer".to_string())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(has_claude_code, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "ai-instructions-claude-code".to_string())
+                            .text_size(px(HINT_TEXT))
+                            .line_height(px(HINT_LINE))
+                            .text_color(t.text_muted)
+                            .child("Claude Code uses its own CLAUDE.md instead."),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .when(instructions_dirty, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "ai-save-instructions".to_string())
+                            .child(view.panel_button(
+                                "ai-instructions-save",
+                                "Save",
+                                move |_, cx| {
+                                    if let Some(v) = e_save_inst.upgrade() {
+                                        v.update(cx, |view, cx| {
+                                            ai_keys::save_instructions(view, cx)
+                                        });
+                                    }
+                                },
+                            )),
+                    )
+                })
+                .when(!instructions_dirty && instructions_saved, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "ai-instructions-saved".to_string())
+                            .text_size(px(HINT_TEXT))
+                            .line_height(px(HINT_LINE))
+                            .text_color(t.text_muted)
+                            .child("Saved"),
+                    )
+                }),
+        );
     let instructions_row = div()
         .w_full()
         .px(px(ROW_PAD_X))
@@ -93,35 +151,15 @@ pub fn render(
             view.panels.ai.instructions.error.clone(),
             &t,
         ))
-        .when(instructions_dirty, |d| {
-            d.child(
-                div().flex().child(
-                    div()
-                        .flex_none()
-                        .debug_selector(|| "ai-save-instructions".to_string())
-                        .child(view.panel_button("ai-save-instructions", "Save", move |_, cx| {
-                            if let Some(v) = e_save_inst.upgrade() {
-                                v.update(cx, |view, cx| ai_keys::save_instructions(view, cx));
-                            }
-                        })),
-                ),
-            )
-        })
-        .when(has_claude_code, |d| {
-            d.child(
-                div()
-                    .debug_selector(|| "ai-instructions-claude-code".to_string())
-                    .text_size(px(HINT_TEXT))
-                    .line_height(px(HINT_LINE))
-                    .text_color(t.text_muted)
-                    .child("Claude Code uses its own CLAUDE.md instead."),
-            )
-        });
-    let instructions_section = section(
-        "Instructions",
-        Some("AI Chat and Quick AI keep these in mind in every answer.".into()),
-        vec![instructions_row.into_any_element()],
-        &t,
+        .child(instructions_footer);
+    let instructions_section = view.anchor_block(
+        RowAnchor::AiInstructions,
+        section(
+            "Instructions",
+            Some("AI Chat and Quick AI keep these in mind in every answer.".into()),
+            vec![instructions_row.into_any_element()],
+            &t,
+        ),
     );
 
     let e_save_searx = cx.entity().downgrade();
@@ -136,16 +174,23 @@ pub fn render(
             .flex_wrap()
             .items_center()
             .gap(px(STACK_GAP))
-            .child(div().flex_1().min_w_0().w_full().child(text_field(
-                "ai-searxng-input",
-                &view.panels.ai_searxng_input,
-                true,
-                false,
-                None,
-                view.panels.ai_searxng_error.clone(),
-                &t,
-                None,
-            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .w_full()
+                    .debug_selector(|| "ai-searxng-input".to_string())
+                    .child(text_field(
+                        "ai-searxng-input",
+                        &view.panels.ai_searxng_input,
+                        true,
+                        false,
+                        None,
+                        view.panels.ai_searxng_error.clone(),
+                        &t,
+                        None,
+                    )),
+            )
             .when(view.panels.ai_searxng_dirty, |d| {
                 d.child(view.panel_button("ai-save-searxng", "Save", move |_, cx| {
                     if let Some(v) = e_save_searx.upgrade() {

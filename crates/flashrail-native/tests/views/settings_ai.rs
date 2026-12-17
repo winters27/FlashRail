@@ -1,23 +1,64 @@
 //! Settings > AI: the key field, its verdicts, the key cards and Spending.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flashrail_core::action::Capability;
 use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::health::{self, HealthInputs};
 use flashrail_core::ai::catalog::recognize;
 use flashrail_core::ai::catalog::{
     settings_key, words, Access, EffortBand, EffortLevel, FixAction, Group, KeyButton, KeyCard,
     KeyCheck, KeyFacts, ModelOffer, Plan, PlanChoice, Service, ServiceSpend, Spending, SpentWords,
-    Tone, Verdict,
+    Surface as AiSurface, Tone, Verdict,
 };
-use flashrail_core::ai::chat::Finished;
+use flashrail_core::ai::chat::{Finished, Summary as AiSummary};
+use flashrail_core::ai::ledger::Usage;
+use flashrail_core::ai::mcp::client::Tool as McpTool;
 use flashrail_core::ai::provider::{Provider, Wire};
-use flashrail_core::preferences::Appearance;
+use flashrail_core::automation::Trigger;
+use flashrail_core::catalog::Drive;
+use flashrail_core::commands::ai::{HelloHere, Model as AiModel, Offer as AiOffer};
+use flashrail_core::commands::automation::{Offer as AutomationOffer, Row as AutomationRow};
+use flashrail_core::commands::diagnostics::Diagnostics;
+use flashrail_core::commands::extensions::{ExtensionCost, GrantedTo};
+use flashrail_core::commands::search::KnownBrowser;
+use flashrail_core::commands::settings::{
+    ActionShortcut, Imported, IndexPage, NavigationKey, OpenBinding, ToneChoice,
+};
+use flashrail_core::commands::store::{ExtensionPreference, Installed, Pinned};
+use flashrail_core::commands::system::VoiceStatus;
+use flashrail_core::dictation::assets::WhisperModel;
+use flashrail_core::dictation::commands::HookState;
+use flashrail_core::dictation::engine_update::EngineStanding;
+use flashrail_core::dictation::history::{
+    Entry as DictationEntry, Range as HistoryRange, Stats as DictationStats,
+};
+use flashrail_core::dictation::models::{AudioInputDevice, LocalSetupStatus};
+use flashrail_core::keysheet::{KeyOwner, KeySection};
+use flashrail_core::preferences::{Appearance, Preferences};
 use flashrail_core::presenter::Look;
+use flashrail_core::quicklinks::store::Quicklink;
+use flashrail_core::quicklinks::transfer::Summary as QuicklinkImportSummary;
+use flashrail_core::record::contract::{MicList, ProbeResult};
+use flashrail_core::settings_index::Setting;
+use flashrail_core::snippets::store::Snippet;
+use flashrail_core::snippets::transfer::Summary as SnippetImportSummary;
+use flashrail_core::status::Trouble;
+use flashrail_core::store::updates::Standing as ExtensionUpdatesStanding;
+use flashrail_core::system_shortcuts::PrintScreenStatus;
+use flashrail_core::timing::Report as TimingReport;
+use flashrail_core::update::UpdateState;
+use flashrail_core::weather::{Place, Weather};
+use flashrail_core::websearch::Engine as SearchEngine;
+use flashrail_core::widgets::saved::Saved as SavedCard;
+use flashrail_core::zones::Reading as ZoneReading;
+use flashrail_native::ui::brain::Answer;
 use flashrail_native::ui::launcher::gpui_key_input;
-use flashrail_native::ui::settings::brain::{FakeSettingsBrain, FakeSettingsState, SettingsCall};
+use flashrail_native::ui::settings::brain::{
+    FakeSettingsBrain, FakeSettingsState, SettingsBrain, SettingsCall,
+};
 use flashrail_native::ui::settings::events::SettingsChanges;
 use flashrail_native::ui::settings::search::{PanelId, RowAnchor};
 use flashrail_native::ui::settings::{intercept_settings_keys, FocusZone, SettingsView};
@@ -1177,4 +1218,502 @@ fn instructions_shows_claude_code_note_only_with_claude_code(cx: &mut TestAppCon
         .cx
         .debug_bounds("ai-instructions-claude-code")
         .is_some());
+}
+
+/// Wraps [`FakeSettingsBrain`] with per-call async gates on `ai_set_effort` so tests can
+/// resolve effort writes out of order without modifying shared test-double files.
+struct GatedEffortBrain {
+    inner: Arc<FakeSettingsBrain>,
+    effort_gates: Arc<Mutex<VecDeque<async_channel::Receiver<()>>>>,
+    dispatched: Arc<Mutex<Vec<Option<Effort>>>>,
+}
+
+impl GatedEffortBrain {
+    fn new(inner: Arc<FakeSettingsBrain>) -> Self {
+        Self {
+            inner,
+            effort_gates: Arc::new(Mutex::new(VecDeque::new())),
+            dispatched: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn push_gate(&self) -> async_channel::Sender<()> {
+        let (tx, rx) = async_channel::bounded(1);
+        self.effort_gates
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push_back(rx);
+        tx
+    }
+
+    fn dispatched(&self) -> Vec<Option<Effort>> {
+        self.dispatched
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
+macro_rules! fwd_brain {
+    ($(fn $name:ident(&self $(, $arg:ident : $ty:ty)*) -> $ret:ty;)*) => {
+        $(
+            fn $name(&self $(, $arg : $ty)*) -> $ret {
+                self.inner.$name($($arg),*)
+            }
+        )*
+    };
+}
+
+impl SettingsBrain for GatedEffortBrain {
+    fwd_brain! {
+        fn get_preferences(&self) -> Answer<Result<Preferences, String>>;
+        fn set_preferences(&self, prefs: Preferences) -> Answer<Result<(), String>>;
+        fn patch_preferences(&self, base: Preferences, next: Preferences) -> Answer<Result<Preferences, String>>;
+        fn flip_open_binding(&self, binding: OpenBinding) -> Answer<Result<String, String>>;
+        fn reset_panel(&self, panel: String) -> Answer<Result<(), String>>;
+        fn resettable_panels(&self) -> Answer<Vec<String>>;
+        fn export_preferences(&self) -> Answer<Result<Option<String>, String>>;
+        fn import_preferences(&self) -> Answer<Result<Option<Imported>, String>>;
+        fn list_own_settings(&self) -> Vec<Setting>;
+        fn status_troubles(&self) -> Answer<Vec<Trouble>>;
+        fn forget_unreadable(&self) -> Answer<()>;
+        fn hotkey_conflicts(&self) -> Answer<Vec<String>>;
+        fn pick_folder(&self, title: String) -> Answer<Option<String>>;
+        fn pick_file(&self, title: String, filter: String, extensions: Vec<String>) -> Answer<Option<String>>;
+        fn keyboard_reference(&self) -> Answer<Result<Vec<KeySection>, String>>;
+        fn key_owners(&self, accelerator: String) -> Answer<Result<Vec<KeyOwner>, String>>;
+        fn navigation_keys(&self) -> Answer<Result<Vec<NavigationKey>, String>>;
+        fn action_shortcuts(&self) -> Answer<Result<Vec<ActionShortcut>, String>>;
+        fn index_rows(&self, query: String, mode: Option<String>) -> Answer<Result<IndexPage, String>>;
+        fn set_alias(&self, command: String, alias: String) -> Answer<Result<Preferences, String>>;
+        fn set_command_hotkey(&self, command: String, accelerator: String) -> Answer<Result<Preferences, String>>;
+        fn set_hidden(&self, command: String, hidden: bool) -> Answer<Result<Preferences, String>>;
+        fn list_drives(&self) -> Answer<Result<Vec<Drive>, String>>;
+        fn index_folder(&self, path: String, indexed: bool) -> Answer<Result<Vec<String>, String>>;
+        fn search_engines(&self) -> Answer<Result<Vec<SearchEngine>, String>>;
+        fn browser_profiles(&self) -> Answer<Result<Vec<KnownBrowser>, String>>;
+        fn clipboard_count(&self) -> Answer<Result<i64, String>>;
+        fn clipboard_clear(&self, everything: bool) -> Answer<Result<usize, String>>;
+        fn list_snippets(&self) -> Answer<Vec<Snippet>>;
+        fn save_snippet(&self, snippet: Snippet) -> Answer<Result<(), String>>;
+        fn delete_snippet(&self, id: String) -> Answer<Result<(), String>>;
+        fn export_snippets(&self) -> Answer<Result<Option<String>, String>>;
+        fn import_snippets(&self) -> Answer<Result<Option<SnippetImportSummary>, String>>;
+        fn list_quicklinks(&self) -> Answer<Vec<Quicklink>>;
+        fn save_quicklink(&self, link: Quicklink) -> Answer<Result<Vec<Quicklink>, String>>;
+        fn delete_quicklink(&self, id: String) -> Answer<Result<Vec<Quicklink>, String>>;
+        fn export_quicklinks(&self) -> Answer<Result<Option<String>, String>>;
+        fn import_quicklinks(&self) -> Answer<Result<Option<QuicklinkImportSummary>, String>>;
+        fn quicklink_scheme_to_allow(&self, link: String) -> Option<String>;
+        fn emoji_tones(&self) -> Answer<Vec<ToneChoice>>;
+        fn find_place(&self, name: String) -> Answer<Result<Place, String>>;
+        fn list_record_mics(&self) -> Answer<Result<MicList, String>>;
+        fn probe_record_encoder(&self, retry: bool) -> Answer<ProbeResult>;
+        fn screenshot_folders(&self) -> Answer<(String, String)>;
+        fn is_recording_active(&self) -> Answer<bool>;
+        fn print_screen_status(&self) -> Answer<PrintScreenStatus>;
+        fn open_print_screen_settings(&self, uri: String) -> Answer<Result<(), String>>;
+        fn retry_hotkey_conflicts(&self) -> Answer<Vec<String>>;
+        fn ai_known(&self) -> Vec<AiOffer>;
+        fn ai_hello(&self) -> Answer<Result<HelloHere, String>>;
+        fn ai_models(&self, provider: Provider) -> Answer<Result<Vec<AiModel>, String>>;
+        fn ai_usage(&self) -> Answer<Vec<Usage>>;
+        fn ai_usage_reset(&self, provider: String) -> Answer<Vec<Usage>>;
+        fn ai_add_key(&self, text: String, service: Option<Service>, replace: bool) -> Answer<KeyCheck>;
+        fn ai_add_keys(&self, text: String) -> Answer<Vec<KeyCheck>>;
+        fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck>;
+        fn ai_add_custom(&self, name: String, address: String, key: Option<String>) -> Answer<KeyCheck>;
+        fn ai_add_local(&self, service: Service) -> Answer<KeyCheck>;
+        fn ai_cancel_key_check(&self) -> ();
+        fn ai_remove_key(&self, id: String) -> Answer<Result<String, String>>;
+        fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>>;
+        fn ai_set_instructions(&self, text: String) -> Answer<Result<String, String>>;
+        fn ai_set_plan(&self, id: String, plan: PlanChoice) -> Answer<()>;
+        fn ai_set_address(&self, id: String, url: String) -> Answer<Result<(), String>>;
+        fn ai_set_model_id(&self, id: String, model: String) -> Answer<Result<(), String>>;
+        fn ai_check_again(&self, id: String) -> Answer<KeyCard>;
+        fn ai_keys(&self) -> Answer<Vec<KeyCard>>;
+        fn ai_spending(&self) -> Answer<Spending>;
+        fn ai_surface_opened(&self, surface: AiSurface) -> ();
+        fn open_url(&self, url: String) -> Answer<Result<(), String>>;
+        fn open_ask(&self) -> Answer<Result<(), String>>;
+        fn welcome(&self) -> Answer<Option<flashrail_core::welcome::Welcome>>;
+        fn open_launcher(&self, command: Option<String>) -> ();
+        fn can_open_ask(&self) -> bool;
+        fn list_audio_input_devices(&self) -> Answer<Result<Vec<AudioInputDevice>, String>>;
+        fn list_whisper_models(&self) -> Answer<Vec<WhisperModel>>;
+        fn get_local_dictation_status(&self) -> Answer<LocalSetupStatus>;
+        fn install_local_dictation(&self, model_id: String) -> Answer<Result<(), String>>;
+        fn stop_local_dictation_install(&self) -> Answer<bool>;
+        fn check_whisper_engine(&self, force: bool) -> Answer<EngineStanding>;
+        fn update_whisper_engine(&self, retry: bool) -> Answer<Result<(), String>>;
+        fn remove_whisper_model(&self, model_id: String) -> Answer<Result<bool, String>>;
+        fn stop_whisper_server(&self) -> Answer<()>;
+        fn dictation_hook_state(&self) -> Answer<HookState>;
+        fn reset_dictation_hook(&self) -> Answer<()>;
+        fn dictation_history(&self) -> Answer<Vec<DictationEntry>>;
+        fn dictation_stats(&self, range: HistoryRange) -> Answer<DictationStats>;
+        fn forget_transcription(&self, at: i64) -> Answer<Result<bool, String>>;
+        fn clear_dictation_history(&self) -> Answer<Result<usize, String>>;
+        fn piper_voices(&self) -> Answer<Vec<VoiceStatus>>;
+        fn install_piper_voice(&self, voice: String) -> Answer<Result<(), String>>;
+        fn remove_piper_voice(&self, voice: String) -> Answer<Result<bool, String>>;
+        fn speak_sample(&self, text: String) -> Answer<Result<(), String>>;
+        fn speak_piper_sample(&self, voice: String, text: String) -> Answer<Result<(), String>>;
+        fn installed_extensions(&self) -> Answer<Result<Vec<Installed>, String>>;
+        fn installed_widgets(&self) -> Answer<Vec<flashrail_core::widgets::installed::WidgetRecord>>;
+        fn world_clock_readings(&self) -> Answer<Result<Vec<(String, Option<ZoneReading>)>, String>>;
+        fn weather_now(&self) -> Answer<Result<Weather, String>>;
+        fn media_now(&self) -> Answer<flashrail_native::ui::media::Read>;
+        fn saved_cards(&self, ids: Vec<String>) -> Answer<Vec<(String, SavedCard)>>;
+        fn card_picture(&self, url: String) -> Answer<Option<(Vec<u8>, String)>>;
+        fn own_picture(&self, path: String) -> Answer<Option<(Vec<u8>, String)>>;
+        fn store_pins(&self) -> Answer<Result<Vec<Pinned>, String>>;
+        fn store_uninstall(&self, extension: String) -> Answer<Result<String, String>>;
+        fn extension_resources(&self) -> Answer<Result<Vec<ExtensionCost>, String>>;
+        fn extension_grants(&self) -> Answer<Vec<GrantedTo>>;
+        fn grant_extension_permission(&self, extension: String, capability: Capability) -> Answer<Result<(), String>>;
+        fn revoke_extension_grant(&self, extension: String, capability: Capability) -> Answer<()>;
+        fn extension_preferences(&self, extension: String) -> Answer<Result<Vec<ExtensionPreference>, String>>;
+        fn set_extension_preference(&self, extension: String, command: String, name: String, value: serde_json::Value) -> Answer<Result<(), String>>;
+        fn extension_updates(&self) -> Answer<Result<ExtensionUpdatesStanding, String>>;
+        fn check_extension_updates(&self, force: bool) -> Answer<()>;
+        fn apply_extension_updates(&self, extension: Option<String>) -> Answer<Result<(), String>>;
+        fn mcp_tools(&self, name: String, command: String, args: Vec<String>) -> Answer<Result<Vec<McpTool>, String>>;
+        fn automations(&self) -> Answer<Result<Vec<AutomationRow>, String>>;
+        fn schedulable(&self) -> Answer<Vec<AutomationOffer>>;
+        fn schedule(&self, trigger: Trigger) -> Answer<Result<String, String>>;
+        fn unschedule(&self, name: String) -> Answer<Result<(), String>>;
+        fn diagnostics(&self) -> Answer<Result<Diagnostics, String>>;
+        fn timings(&self) -> Answer<TimingReport>;
+        fn rebuild_index(&self) -> Answer<()>;
+        fn clear_usage_history(&self) -> Answer<Result<(), String>>;
+        fn open_data_folder(&self) -> Answer<Result<(), String>>;
+        fn open_log(&self) -> Answer<Result<(), String>>;
+        fn export_diagnostics(&self) -> Answer<Result<String, String>>;
+        fn activity(&self) -> Answer<Vec<flashrail_core::activity::Done>>;
+        fn undo_activity(&self, id: u64) -> Answer<Result<String, String>>;
+        fn clear_activity(&self) -> Answer<()>;
+        fn update_state(&self) -> Answer<UpdateState>;
+        fn check_for_update(&self, force: bool) -> Answer<()>;
+        fn install_update(&self) -> Answer<Result<(), String>>;
+        fn restart_for_update(&self) -> Answer<Result<(), String>>;
+    }
+
+    fn ai_set_effort(
+        &self,
+        conversation: Option<String>,
+        effort: Option<Effort>,
+    ) -> Answer<Result<Vec<AiSummary>, String>> {
+        self.dispatched
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(effort);
+        let gate = self
+            .effort_gates
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pop_front();
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            if let Some(rx) = gate {
+                let _ = rx.recv().await;
+            }
+            inner.ai_set_effort(conversation, effort).await
+        })
+    }
+}
+
+fn quiet_prefs() -> Preferences {
+    let mut prefs = Preferences::default();
+    prefs.hotkey.open.clear();
+    prefs.hotkey.switcher.clear();
+    prefs.hotkey.capture.clear();
+    prefs.hotkey.capture_screen.clear();
+    prefs.bindings.clear();
+    prefs.snippets.expand_keywords = false;
+    prefs.taps.modifier = None;
+    prefs.hyper.key = None;
+    prefs
+}
+
+#[gpui::test]
+fn effort_row_renders_cost_and_serializes_out_of_order_clicks(cx: &mut TestAppContext) {
+    let inner = Arc::new(FakeSettingsBrain::new());
+    inner.with_state(|s| {
+        s.prefs = quiet_prefs();
+        s.prefs.ai.provider = "google".to_string();
+        s.prefs.ai.providers = vec![provider("google", "gemini-3.8-flash")];
+        let mut google = google_card();
+        google.effort = Some(effort_band(Some(Effort::Medium)));
+        s.ai_cards = vec![google];
+        s.ai_spending = spending("About 3¢ so far");
+    });
+    let gated = Arc::new(GatedEffortBrain::new(inner.clone()));
+    let look = Look::of(&Appearance::default());
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        theme::apply(look, Loaded::default(), cx);
+    });
+    let face = theme::typeface(look.font, Loaded::default());
+    let brain_dyn: Arc<dyn SettingsBrain> = gated.clone();
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let mut view = SettingsView::new(brain_dyn, look, face, true, window, cx);
+        view.read_keys_with(gpui_key_input);
+        view
+    });
+    vcx.update(|_, cx| intercept_settings_keys(&view, |_| true, cx));
+    vcx.simulate_resize(size(px(1240.0), px(2600.0)));
+    vcx.run_until_parked();
+    let mut ai = Ai {
+        view,
+        cx: vcx,
+        brain: inner,
+    };
+    ai.cx.update(|window, cx| {
+        ai.view
+            .update(cx, |view, cx| view.select_panel(PanelId::Ai, None, window, cx))
+    });
+    ai.draw();
+
+    assert!(
+        ai.cx.debug_bounds("ai-effort-cost-google").is_some(),
+        "band.cost line is rendered inside the effort row"
+    );
+
+    let seg = ai
+        .cx
+        .debug_bounds("ai-effort-segmented-google")
+        .expect("effort segmented control is drawn");
+    let low_click = point(seg.left() + px(10.0), seg.center().y);
+    let high_click = point(seg.right() - px(10.0), seg.center().y);
+
+    let release_first = gated.push_gate();
+    let release_second = gated.push_gate();
+
+    ai.cx.simulate_click(low_click, Modifiers::none());
+    ai.draw();
+    assert_eq!(gated.dispatched(), vec![Some(Effort::Low)]);
+    let shown_after_low = ai.view.read_with(&*ai.cx, |view, _| {
+        view.ai_keys().cards[0]
+            .effort
+            .as_ref()
+            .and_then(|band| band.shown)
+    });
+    assert_eq!(shown_after_low, Some(Effort::Low));
+
+    ai.cx.simulate_click(high_click, Modifiers::none());
+    ai.draw();
+    assert_eq!(
+        gated.dispatched(),
+        vec![Some(Effort::Low)],
+        "second click queues while first ai_set_effort is in flight"
+    );
+    let shown_after_high = ai.view.read_with(&*ai.cx, |view, _| {
+        view.ai_keys().cards[0]
+            .effort
+            .as_ref()
+            .and_then(|band| band.shown)
+    });
+    assert_eq!(
+        shown_after_high,
+        Some(Effort::High),
+        "optimistic update shows the latest level immediately"
+    );
+
+    // Release the second gate before the first so an unserialized implementation would resolve
+    // High first and then overwrite it with Low when the earlier future finishes.
+    release_second.try_send(()).expect("second gate accepts");
+    ai.draw();
+    release_first.try_send(()).expect("first gate accepts");
+    ai.draw();
+
+    assert_eq!(
+        gated.dispatched(),
+        vec![Some(Effort::Low), Some(Effort::High)]
+    );
+    let final_shown = ai.view.read_with(&*ai.cx, |view, _| {
+        view.ai_keys().cards[0]
+            .effort
+            .as_ref()
+            .and_then(|band| band.shown)
+    });
+    assert_eq!(
+        final_shown,
+        Some(Effort::High),
+        "rapid clicks end on the last level clicked"
+    );
+    assert_eq!(
+        ai.brain.prefs().ai.providers[0].effort,
+        Some(Effort::High),
+        "persisted effort matches the last level clicked"
+    );
+}
+
+#[gpui::test]
+fn instructions_footer_keeps_zero_layout_jump_and_panel_switch_flushes_dirty(
+    cx: &mut TestAppContext,
+) {
+    let mut ai = open(cx, |_| {});
+    let searx_idle = ai
+        .cx
+        .debug_bounds("ai-searxng-input")
+        .expect("SearXNG input is drawn")
+        .origin
+        .y;
+    let hello_idle = ai
+        .cx
+        .debug_bounds("switch-knob-ai-windows-hello")
+        .expect("Windows Hello toggle is drawn")
+        .origin
+        .y;
+
+    ai.set_instructions("Keep answers short.");
+    assert!(ai.cx.debug_bounds("ai-save-instructions").is_some());
+    let searx_dirty = ai
+        .cx
+        .debug_bounds("ai-searxng-input")
+        .expect("SearXNG input stays drawn")
+        .origin
+        .y;
+    let hello_dirty = ai
+        .cx
+        .debug_bounds("switch-knob-ai-windows-hello")
+        .expect("Windows Hello toggle stays drawn")
+        .origin
+        .y;
+    assert_eq!(f32::from(searx_dirty - searx_idle), 0.0);
+    assert_eq!(f32::from(hello_dirty - hello_idle), 0.0);
+
+    ai.click("ai-save-instructions");
+    assert!(ai.cx.debug_bounds("ai-instructions-saved").is_some());
+    let searx_saved = ai
+        .cx
+        .debug_bounds("ai-searxng-input")
+        .expect("SearXNG input stays drawn")
+        .origin
+        .y;
+    let hello_saved = ai
+        .cx
+        .debug_bounds("switch-knob-ai-windows-hello")
+        .expect("Windows Hello toggle stays drawn")
+        .origin
+        .y;
+    assert_eq!(f32::from(searx_saved - searx_idle), 0.0);
+    assert_eq!(f32::from(hello_saved - hello_idle), 0.0);
+
+    ai.set_instructions("Keep answers short and direct.");
+    ai.instructions_event(InputEvent::Blur);
+    let searx_blur = ai
+        .cx
+        .debug_bounds("ai-searxng-input")
+        .expect("SearXNG input stays drawn")
+        .origin
+        .y;
+    let hello_blur = ai
+        .cx
+        .debug_bounds("switch-knob-ai-windows-hello")
+        .expect("Windows Hello toggle stays drawn")
+        .origin
+        .y;
+    assert_eq!(f32::from(searx_blur - searx_idle), 0.0);
+    assert_eq!(f32::from(hello_blur - hello_idle), 0.0);
+
+    ai.set_instructions("Prefer metric units.");
+    assert!(ai
+        .view
+        .read_with(&*ai.cx, |view, _| view.ai_keys().instructions.dirty));
+    ai.cx.update(|window, cx| {
+        ai.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::General, None, window, cx)
+        })
+    });
+    ai.draw();
+
+    assert!(
+        ai.calls()
+            .contains(&SettingsCall::AiSetInstructions("Prefer metric units.".into())),
+        "switching away from PanelId::Ai flushes dirty Instructions via ai_set_instructions"
+    );
+    assert_eq!(ai.brain.prefs().ai.instructions, "Prefer metric units.");
+    assert!(!ai
+        .view
+        .read_with(&*ai.cx, |view, _| view.ai_keys().instructions.dirty));
+}
+
+#[gpui::test]
+fn search_finds_ai_instructions_and_effort(cx: &mut TestAppContext) {
+    let mut ai = open(cx, |s| {
+        let mut google = google_card();
+        google.effort = Some(effort_band(Some(Effort::Medium)));
+        s.ai_cards = vec![google];
+    });
+
+    let instructions_first = ai.cx.update(|window, cx| {
+        ai.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::General, None, window, cx);
+            view.set_search_query_for_preview("instructions", window, cx);
+            let matches = view.search_matches();
+            let hit = matches
+                .iter()
+                .find(|m| m.panel == PanelId::Ai && m.anchor == Some(RowAnchor::AiInstructions))
+                .cloned();
+            view.commit_search_selection(window, cx);
+            hit
+        })
+    });
+    ai.draw();
+    assert!(
+        instructions_first.is_some(),
+        "searching 'instructions' returns AI Chat RowAnchor::AiInstructions"
+    );
+    assert_eq!(
+        ai.view.read_with(&*ai.cx, |view, _| (
+            view.active_panel(),
+            view.highlighted_anchor()
+        )),
+        (PanelId::Ai, Some(RowAnchor::AiInstructions))
+    );
+
+    let effort_first = ai.cx.update(|window, cx| {
+        ai.view.update(cx, |view, cx| {
+            view.select_panel(PanelId::General, None, window, cx);
+            view.set_search_query_for_preview("effort", window, cx);
+            let matches = view.search_matches();
+            let hit = matches
+                .iter()
+                .find(|m| m.panel == PanelId::Ai && m.anchor == Some(RowAnchor::AiEffort))
+                .cloned();
+            view.commit_search_selection(window, cx);
+            hit
+        })
+    });
+    ai.draw();
+    assert!(
+        effort_first.is_some(),
+        "searching 'effort' returns AI Chat RowAnchor::AiEffort"
+    );
+    assert_eq!(
+        ai.view.read_with(&*ai.cx, |view, _| (
+            view.active_panel(),
+            view.highlighted_anchor()
+        )),
+        (PanelId::Ai, Some(RowAnchor::AiEffort))
+    );
+
+    for (query, expected) in [
+        ("system prompt", RowAnchor::AiInstructions),
+        ("thinking", RowAnchor::AiEffort),
+        ("reasoning", RowAnchor::AiEffort),
+    ] {
+        let found = ai.cx.update(|window, cx| {
+            ai.view.update(cx, |view, cx| {
+                view.set_search_query_for_preview(query, window, cx);
+                view.search_matches()
+                    .into_iter()
+                    .any(|m| m.panel == PanelId::Ai && m.anchor == Some(expected))
+            })
+        });
+        assert!(found, "keyword '{query}' finds {expected:?}");
+    }
 }

@@ -13,7 +13,7 @@ const INPUT_LINE: f32 = 18.0;
 const HELPER_TEXT: f32 = 11.5;
 const HELPER_LINE: f32 = 16.0;
 const PAD_X: f32 = 9.0;
-const PAD_Y: f32 = 7.0;
+const PAD_Y: f32 = 5.5;
 const GAP: f32 = 4.0;
 
 /// Multi-line text field styled with Settings' well and tokens.

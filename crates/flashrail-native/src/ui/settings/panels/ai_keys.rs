@@ -59,6 +59,7 @@ const INSTRUCTIONS_PLACEHOLDER: &str =
 const INSTRUCTIONS_WARN_AT: usize = 1_800;
 const INSTRUCTIONS_MIN_ROWS: usize = 3;
 const INSTRUCTIONS_MAX_ROWS: usize = 8;
+const SAVED_FLASH_DURATION: Duration = Duration::from_secs(2);
 
 /// One request to the core that answers with a [`KeyCheck`].
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +129,7 @@ pub struct InstructionsState {
     pub input: Entity<TextareaState>,
     pub dirty: bool,
     pub cut: bool,
+    pub saved_flash: bool,
     pub error: Option<SharedString>,
     saving_text: Option<String>,
     save_token: u64,
@@ -155,6 +157,7 @@ impl InstructionsState {
             input,
             dirty: false,
             cut: false,
+            saved_flash: false,
             error: None,
             saving_text: None,
             save_token: 0,
@@ -179,8 +182,10 @@ impl InstructionsState {
     pub fn clear_dirty(&mut self) {
         self.dirty = false;
         self.cut = false;
+        self.saved_flash = false;
         self.error = None;
         self.saving_text = None;
+        self.save_token = self.save_token.wrapping_add(1);
     }
 
     fn sync(&mut self, stored: &str, window: &mut Window, cx: &mut Context<SettingsView>) {
@@ -227,6 +232,8 @@ pub struct KeysState {
     pub custom_key: Entity<InputState>,
     pub custom_revealed: bool,
     pub verdict_first_control: Option<usize>,
+    effort_in_flight: bool,
+    pending_effort: Option<Effort>,
     token: u64,
 }
 
@@ -284,6 +291,8 @@ impl KeysState {
                 custom_key,
                 custom_revealed: false,
                 verdict_first_control: None,
+                effort_in_flight: false,
+                pending_effort: None,
                 token: 0,
             },
             subscription,
@@ -545,9 +554,25 @@ pub fn refresh_keys(view: &SettingsView, cx: &mut Context<SettingsView>) {
         polled("settings ai keys", async move {
             let cards = brain.ai_keys().await;
             let _ = weak.update(cx, |view, cx| {
+                let pending_shown = if view.panels.ai.effort_in_flight {
+                    super::ai::active_provider(&view.prefs.ai).and_then(|held| {
+                        view.panels
+                            .ai
+                            .cards
+                            .iter()
+                            .find(|c| c.provider_id == held.id)
+                            .and_then(|c| c.effort.as_ref())
+                            .and_then(|b| b.shown)
+                    })
+                } else {
+                    None
+                };
                 let state = &mut view.panels.ai;
                 state.cards = cards;
                 state.cards_loaded = true;
+                if let Some(level) = pending_shown {
+                    apply_optimistic_effort(&mut view.panels.ai.cards, &view.prefs.ai, Some(level));
+                }
                 cx.notify();
             });
         })
@@ -772,6 +797,7 @@ pub fn instructions_event(
                 text
             };
             view.panels.ai.instructions.dirty = kept != view.prefs.ai.instructions;
+            view.panels.ai.instructions.saved_flash = false;
             view.panels.ai.instructions.error = None;
             cx.notify();
         }
@@ -828,10 +854,30 @@ pub fn save_instructions(view: &mut SettingsView, cx: &mut Context<SettingsView>
                             .to_string();
                         view.prefs.ai.instructions = kept.clone();
                         view.last_saved_prefs.ai.instructions = kept.clone();
-                        view.panels.ai.instructions.dirty = current != kept;
+                        let clean = current == kept;
+                        view.panels.ai.instructions.dirty = !clean;
                         view.panels.ai.instructions.error = None;
+                        view.panels.ai.instructions.saved_flash = clean;
+                        if clean {
+                            cx.spawn(async move |weak_flash, cx| {
+                                polled("settings ai instructions saved flash", async move {
+                                    cx.background_executor().timer(SAVED_FLASH_DURATION).await;
+                                    let _ = weak_flash.update(cx, |view, cx| {
+                                        if view.panels.ai.instructions.save_token == token
+                                            && view.panels.ai.instructions.saved_flash
+                                        {
+                                            view.panels.ai.instructions.saved_flash = false;
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .await
+                            })
+                            .detach();
+                        }
                     }
                     Err(err) => {
+                        view.panels.ai.instructions.saved_flash = false;
                         view.panels.ai.instructions.error = Some(err.into());
                     }
                 }
@@ -843,21 +889,73 @@ pub fn save_instructions(view: &mut SettingsView, cx: &mut Context<SettingsView>
     .detach();
 }
 
+fn apply_optimistic_effort(
+    cards: &mut [KeyCard],
+    ai: &flashrail_core::preferences::Ai,
+    effort: Option<Effort>,
+) {
+    let Some(default_id) = super::ai::active_provider(ai).map(|held| held.id.as_str()) else {
+        return;
+    };
+    if let Some(card) = cards.iter_mut().find(|c| c.provider_id == default_id) {
+        if let Some(band) = card.effort.as_mut() {
+            band.shown = effort
+                .filter(|level| band.levels.iter().any(|l| l.effort == *level))
+                .or(band.usual);
+        }
+    }
+}
+
 fn set_effort(
     view: &mut SettingsView,
     effort: Option<Effort>,
     cx: &mut Context<SettingsView>,
 ) {
     view.panels.ai_error = None;
+    apply_optimistic_effort(&mut view.panels.ai.cards, &view.prefs.ai, effort);
+    if view.panels.ai.effort_in_flight {
+        view.panels.ai.pending_effort = effort;
+        cx.notify();
+        return;
+    }
+    view.panels.ai.effort_in_flight = true;
+    launch_set_effort(view, effort, cx);
+    cx.notify();
+}
+
+fn launch_set_effort(
+    view: &mut SettingsView,
+    effort: Option<Effort>,
+    cx: &mut Context<SettingsView>,
+) {
     let brain = view.brain.clone();
     cx.spawn(async move |weak, cx| {
         polled("settings ai set effort", async move {
             let res = brain.ai_set_effort(None, effort).await;
+            let drained = weak
+                .update(cx, |view, cx| {
+                    if let Err(err) = res {
+                        view.panels.ai_error = Some(err.into());
+                    }
+                    if let Some(next) = view.panels.ai.pending_effort.take() {
+                        launch_set_effort(view, Some(next), cx);
+                        cx.notify();
+                        return false;
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if !drained {
+                return;
+            }
             let cards = brain.ai_keys().await;
             let _ = weak.update(cx, |view, cx| {
-                if let Err(err) = res {
-                    view.panels.ai_error = Some(err.into());
+                if let Some(next) = view.panels.ai.pending_effort.take() {
+                    launch_set_effort(view, Some(next), cx);
+                    cx.notify();
+                    return;
                 }
+                view.panels.ai.effort_in_flight = false;
                 view.panels.ai.cards = cards;
                 cx.notify();
             });
@@ -1925,54 +2023,69 @@ fn effort_block(
         .and_then(|shown| band.levels.iter().find(|level| level.effort == shown))
         .map(|level| level.meaning.as_str())
         .unwrap_or(band.none_chosen.as_str());
+    let stacked = narrow || band.levels.len() >= 5;
     let weak_change = weak.clone();
     let row_selector = format!("ai-effort-{provider_id}");
     let seg_selector = format!("ai-effort-segmented-{provider_id}");
     let meaning_selector = format!("ai-effort-meaning-{provider_id}");
-    div()
-        .w_full()
+    let cost_selector = format!("ai-effort-cost-{provider_id}");
+    let left_col = div()
+        .when(!stacked, |this| this.flex_1().min_w_0())
+        .when(stacked, |this| this.w_full())
         .flex()
         .flex_col()
-        .gap(px(6.0))
-        .debug_selector(move || row_selector)
+        .gap(px(2.0))
         .child(
             div()
-                .w_full()
-                .flex()
-                .when(narrow, |this| this.flex_col().items_start())
-                .when(!narrow, |this| this.items_center().justify_between())
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(BODY_TEXT))
-                        .line_height(px(BODY_LINE))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.text_primary)
-                        .child("Effort for new chats"),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .debug_selector(move || seg_selector)
-                        .child(segmented(
-                            "ai-effort",
-                            &options,
-                            selected,
-                            false,
-                            &t,
-                            move |chosen, _, cx| {
-                                if let Some(level) = Effort::from_wire(chosen.as_ref()) {
-                                    if let Some(view) = weak_change.upgrade() {
-                                        view.update(cx, |view, cx| {
-                                            set_effort(view, Some(level), cx)
-                                        });
-                                    }
-                                }
-                            },
-                        )),
-                ),
+                .text_size(px(TITLE_TEXT))
+                .line_height(px(BODY_LINE))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(t.text_primary)
+                .child("Effort for new chats"),
         )
-        .child(quiet(meaning.to_string(), t.text_muted).debug_selector(move || meaning_selector))
+        .child(
+            quiet(meaning.to_string(), t.text_secondary)
+                .debug_selector(move || meaning_selector),
+        )
+        .when(!band.cost.is_empty(), |this| {
+            this.child(
+                quiet(band.cost.clone(), t.text_muted)
+                    .debug_selector(move || cost_selector),
+            )
+        });
+    let control = div()
+        .flex_none()
+        .debug_selector(move || seg_selector)
+        .child(segmented(
+            "ai-effort",
+            &options,
+            selected,
+            false,
+            &t,
+            move |chosen, _, cx| {
+                if let Some(level) = Effort::from_wire(chosen.as_ref()) {
+                    if let Some(view) = weak_change.upgrade() {
+                        view.update(cx, |view, cx| {
+                            set_effort(view, Some(level), cx)
+                        });
+                    }
+                }
+            },
+        ));
+    let row = div()
+        .w_full()
+        .pt(px(10.0))
+        .border_t_1()
+        .border_color(t.row_hairline)
+        .flex()
+        .when(stacked, |this| this.flex_col().items_start().gap(px(8.0)))
+        .when(!stacked, |this| {
+            this.items_center().justify_between().gap(px(12.0))
+        })
+        .debug_selector(move || row_selector)
+        .child(left_col)
+        .child(control);
+    view.anchor_block(RowAnchor::AiEffort, row)
 }
 
 fn plan_block(

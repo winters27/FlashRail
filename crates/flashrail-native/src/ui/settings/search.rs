@@ -411,9 +411,11 @@ pub enum RowAnchor {
     // AI Chat
     AiProvider,
     AiModel,
+    AiEffort,
     AiAddress,
     AiKey,
     AiSpending,
+    AiInstructions,
     AiSearxng,
     AiWindowsHello,
 
@@ -654,9 +656,11 @@ impl RowAnchor {
             // AI
             ("ai", "Who answers") => AiProvider,
             ("ai", "Model") => AiModel,
+            ("ai", "Effort" | "Effort for new chats") => AiEffort,
             ("ai", "Address") => AiAddress,
             ("ai", "Key") => AiKey,
             ("ai", "Spending") => AiSpending,
+            ("ai", "Instructions") => AiInstructions,
             ("ai", "SearXNG address") => AiSearxng,
             ("ai", "Windows Hello to run a command or write a file") => AiWindowsHello,
 
@@ -877,9 +881,15 @@ impl RowAnchor {
             | ScreenshotUploadFormField
             | ScreenshotUploadJsonPath => PanelId::Screenshot,
 
-            AiProvider | AiModel | AiAddress | AiKey | AiSpending | AiSearxng | AiWindowsHello => {
-                PanelId::Ai
-            }
+            AiProvider
+            | AiModel
+            | AiEffort
+            | AiAddress
+            | AiKey
+            | AiSpending
+            | AiInstructions
+            | AiSearxng
+            | AiWindowsHello => PanelId::Ai,
 
             DictationEnabled
             | DictationTrigger
@@ -998,6 +1008,25 @@ fn panel_synonyms(panel: PanelId) -> &'static str {
     }
 }
 
+/// Native-only Settings rows searchable inside Settings even when absent from
+/// `settings_index::SETTINGS`.
+const NATIVE_SETTINGS: &[Setting] = &[
+    Setting {
+        panel: "ai",
+        panel_name: "AI Chat",
+        title: "Effort for new chats",
+        keywords: "effort thinking reasoning depth ai",
+        icon: None,
+    },
+    Setting {
+        panel: "ai",
+        panel_name: "AI Chat",
+        title: "Instructions",
+        keywords: "instructions system prompt custom instructions ai chat",
+        icon: None,
+    },
+];
+
 /// Searches `settings` against `query`, ranking exact/prefix title matches
 /// highest, followed by title substring, panel name, keywords, panel blurb, and synonyms.
 pub fn search_settings(query: &str, settings: &[Setting]) -> Vec<SearchMatch> {
@@ -1010,8 +1039,16 @@ pub fn search_settings(query: &str, settings: &[Setting]) -> Vec<SearchMatch> {
         return Vec::new();
     }
 
+    let extra = NATIVE_SETTINGS.iter().filter(|extra| {
+        let anchor = RowAnchor::for_setting(extra.panel, extra.title);
+        !settings
+            .iter()
+            .any(|s| RowAnchor::for_setting(s.panel, s.title) == anchor)
+    });
+
     let mut matches: Vec<SearchMatch> = settings
         .iter()
+        .chain(extra)
         .filter_map(|setting| {
             let panel = PanelId::from_id(setting.panel)?;
             let title_lower = setting.title.to_ascii_lowercase();
