@@ -105,6 +105,12 @@ pub trait AskBrain: Send + Sync + 'static {
         conversation: Option<String>,
         effort: Option<Effort>,
     ) -> Answer<Result<Vec<Summary>, String>>;
+    /// Renames `id` and answers with the updated conversation list.
+    fn ai_rename(&self, id: String, title: String) -> Answer<Result<Vec<Summary>, String>>;
+    /// Pins or unpins `id` and answers with the updated conversation list.
+    fn ai_pin(&self, id: String, pinned: bool) -> Answer<Vec<Summary>>;
+    /// Exports `id` as Markdown for the clipboard.
+    fn ai_export(&self, id: String) -> Answer<Option<String>>;
 }
 
 /// Real implementation backed by `&'static Core`.
@@ -470,6 +476,29 @@ impl AskBrain for CoreAskBrain {
                 .unwrap_or_else(|| Err(STOPPING.to_string()))
         })
     }
+
+    fn ai_rename(&self, id: String, title: String) -> Answer<Result<Vec<Summary>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_rename(core, id, title));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn ai_pin(&self, id: String, pinned: bool) -> Answer<Vec<Summary>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_pin(core, id, pinned));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn ai_export(&self, id: String) -> Answer<Option<String>> {
+        let core = self.0;
+        let work = core.run(async move { flashrail_core::commands::ai::ai_export(core, id) });
+        Box::pin(async move { work.await.ok().flatten().flatten() })
+    }
 }
 
 fn stopped_check() -> KeyCheck {
@@ -506,6 +535,9 @@ pub enum AskCall {
     SurfaceOpened(Surface),
     SetDefault(String, String),
     SetEffort(Option<String>, Option<Effort>),
+    Rename(String, String),
+    Pin(String, bool),
+    Export(String),
 }
 
 /// In-memory test & screenshot double for [`AskBrain`].
@@ -538,6 +570,8 @@ pub struct FakeAskBrain {
     pub opened_held: Mutex<Option<async_channel::Receiver<()>>>,
     /// Per-conversation transcripts for `ai_transcript_of`.
     pub transcripts: Mutex<HashMap<String, Option<(Vec<Turn>, Spent)>>>,
+    /// Per-conversation Markdown exports for `ai_export`.
+    pub exports: Mutex<HashMap<String, Option<String>>>,
     /// While set, `ai_set_effort` waits until a message arrives on it or it closes.
     pub effort_held: Mutex<Option<async_channel::Receiver<()>>>,
     /// Outcome of `ai_set_effort` when failing.
@@ -580,6 +614,7 @@ impl Default for FakeAskBrain {
             opened_result: Mutex::new(None),
             opened_held: Mutex::new(None),
             transcripts: Mutex::new(HashMap::new()),
+            exports: Mutex::new(HashMap::new()),
             effort_held: Mutex::new(None),
             effort_result: Mutex::new(Ok(())),
             next_token: AtomicU64::new(1),
@@ -989,5 +1024,72 @@ impl AskBrain for FakeAskBrain {
             }
             res.map(|()| list)
         })
+    }
+
+    fn ai_rename(&self, id: String, title: String) -> Answer<Result<Vec<Summary>, String>> {
+        self.record(AskCall::Rename(id.clone(), title.clone()));
+        let folded: String = title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(80)
+            .collect();
+        let name = folded.trim_end();
+        if name.is_empty() {
+            return Box::pin(std::future::ready(Err(
+                flashrail_core::ai::catalog::words::name_needed(),
+            )));
+        }
+        let mut list = self
+            .conversations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(entry) = list.iter_mut().find(|s| s.id == id) else {
+            return Box::pin(std::future::ready(Err(
+                flashrail_core::ai::catalog::words::chat_deleted(),
+            )));
+        };
+        entry.title = name.to_string();
+        Box::pin(std::future::ready(Ok(list.clone())))
+    }
+
+    fn ai_pin(&self, id: String, pinned: bool) -> Answer<Vec<Summary>> {
+        self.record(AskCall::Pin(id.clone(), pinned));
+        let mut list = self
+            .conversations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = list.iter_mut().find(|s| s.id == id) {
+            entry.pinned = pinned;
+        }
+        Box::pin(std::future::ready(list.clone()))
+    }
+
+    fn ai_export(&self, id: String) -> Answer<Option<String>> {
+        self.record(AskCall::Export(id.clone()));
+        if let Some(entry) = self
+            .exports
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&id)
+            .cloned()
+        {
+            return Box::pin(std::future::ready(entry));
+        }
+        let turns = self.turns.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if turns.is_empty() {
+            return Box::pin(std::future::ready(None));
+        }
+        let md = turns
+            .into_iter()
+            .filter_map(|t| match t.role.as_str() {
+                "user" => Some(format!("**You:** {}", t.text)),
+                "assistant" => Some(format!("**AI:** {}", t.text)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Box::pin(std::future::ready((!md.is_empty()).then_some(md)))
     }
 }

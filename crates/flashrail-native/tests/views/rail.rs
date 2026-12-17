@@ -129,3 +129,71 @@ fn an_empty_rail_says_nothing_has_been_asked(cx: &mut TestAppContext) {
     view.read_with(vcx, |v, _| assert!(v.rail_days().is_empty()));
     assert!(vcx.debug_bounds("ask-rail-empty").is_some());
 }
+
+/// Pinned conversations sit first under a "Pinned" head, sorted newest-first, and keyboard
+/// selection follows the row's id across pinning.
+#[gpui::test]
+fn the_rail_puts_pinned_conversations_first_in_a_pinned_group(cx: &mut TestAppContext) {
+    let today = since_midnight();
+    let mut old_pin = said("p1", "Pinned earlier", today + 86_400 + 600, false);
+    old_pin.pinned = true;
+    let mut newer_pin = said("p2", "Pinned yesterday", today + 600, false);
+    newer_pin.pinned = true;
+    let (view, vcx, fake) = open(
+        cx,
+        vec![
+            old_pin,
+            said("today", "Today's question", 30, true),
+            newer_pin,
+            said("earlier", "Unpinned earlier", today + 86_400 + 900, false),
+        ],
+    );
+    vcx.update(|_, cx| flashrail_native::ui::ask::intercept_ask_keys(&view, |_| true, cx));
+    assert!(vcx.debug_bounds("ask-rail-head-pinned").is_some());
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.rail_days()),
+        vec![
+            (
+                "Pinned",
+                vec!["Pinned yesterday".to_string(), "Pinned earlier".to_string()]
+            ),
+            ("Today", vec!["Today's question".to_string()]),
+            ("Earlier", vec!["Unpinned earlier".to_string()]),
+        ]
+    );
+
+    vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.apply_intent(
+                flashrail_core::commands::ai::AskOpen::Conversations,
+                window,
+                cx,
+            )
+        })
+    });
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("down");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("down");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("down");
+    vcx.run_until_parked();
+    view.read_with(vcx, |v, _| assert_eq!(v.sidebar_selected_id(), Some("today")));
+
+    // Pinning another row ("earlier") moves it into Pinned while selection stays on "today".
+    {
+        let mut list = fake.conversations.lock().unwrap();
+        if let Some(item) = list.iter_mut().find(|c| c.id == "earlier") {
+            item.pinned = true;
+        }
+    }
+    vcx.update(|_, cx| {
+        let updated = fake.conversations.lock().unwrap().clone();
+        view.update(cx, |v, cx| {
+            v.conversations = updated;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+    view.read_with(vcx, |v, _| assert_eq!(v.sidebar_selected_id(), Some("today")));
+}

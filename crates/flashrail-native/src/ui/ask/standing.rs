@@ -374,7 +374,7 @@ impl AskView {
             FixAction::OpenPicker => {
                 if self.picker.is_none() {
                     let for_default = self.banner_for_default();
-                    self.open_picker(false, for_default, window, cx);
+                    self.open_picker_remembering_focus(false, for_default, window, cx);
                 }
             }
             FixAction::OpenSettings { section } => self.brain.open_settings(Some(section)),
@@ -605,10 +605,11 @@ impl AskView {
         while self.banner_focus.len() < buttons {
             self.banner_focus.push(cx.focus_handle());
         }
+        let owner_focused = self.has_focused_owner(window, cx);
         let lost = self
             .banner_focused(window)
             .is_some_and(|at| at >= buttons);
-        if std::mem::take(&mut self.focus_composer_soon) || lost {
+        if (std::mem::take(&mut self.focus_composer_soon) || lost) && !owner_focused {
             let composer = composer.clone();
             window.defer(cx, move |window, cx| window.focus(&composer, cx));
         }
@@ -633,8 +634,9 @@ impl AskView {
             self.fix_focus = None;
         }
         self.banner_cause = cause;
-        let owner_focused = self.picker.is_some() || self.editor_focused(window, cx);
-        if (fixing || blocking) && !owner_focused {
+        let owner_active =
+            self.picker.is_some() || self.row_menu.is_some() || owner_focused;
+        if fixing || (blocking && !owner_active) {
             let first = banner.and_then(|banner| banner.buttons.iter().position(|button| button.enabled));
             if let Some(handle) = first.and_then(|at| self.banner_focus.get(at)).cloned() {
                 window.defer(cx, move |window, cx| window.focus(&handle, cx));

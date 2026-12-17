@@ -22,7 +22,10 @@ use flashrail_native::ui::ask::chip::chip_style;
 use flashrail_native::ui::ask::events::{AskChanges, AskStreamEvent};
 use flashrail_native::ui::ask::{intercept_ask_keys, AskView};
 use flashrail_native::ui::brain::FakeBrain;
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use gpui::{
+    px, size, Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext,
+};
 
 use crate::open_over;
 
@@ -2150,4 +2153,750 @@ fn note_line_and_silent_thought_line_draw_in_chat_and_stay_out_of_launcher(
     launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(launcher.cx.debug_bounds("ask-thought-line").is_none());
     assert!(launcher.cx.debug_bounds("ask-turn-note-0").is_none());
+}
+
+fn right_click(vcx: &mut VisualTestContext, selector: &'static str) {
+    let at = vcx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+        .center();
+    vcx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    vcx.run_until_parked();
+    drawn(vcx);
+    vcx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    vcx.run_until_parked();
+    drawn(vcx);
+}
+
+/// D-B14, R-B25, R-B28: Hovering a rail row swaps the reply count for More in its fixed slot
+/// without shifting the title; More, right-click and the menu key (not Shift+F10) open the row
+/// menu; Up/Down/Enter/Escape walk it; Pin/Unpin, Copy conversation ("Copied" feedback) and
+/// Rename (including F2 and empty-name guard) work end-to-end; unsaved chats ignore F2 and Menu.
+#[gpui::test]
+fn row_menu_opens_from_more_right_click_and_menu_key_and_runs_rename_pin_copy(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        let mut c1 = chat("c1", 10, true, works());
+        c1.title = "Original title".into();
+        let mut c2 = chat("c2", 20, false, works());
+        c2.title = "Second chat".into();
+        *fake.conversations.lock().unwrap() = vec![c1, c2];
+        *fake.turns.lock().unwrap() = spoken();
+        fake.exports
+            .lock()
+            .unwrap()
+            .insert("c1".into(), Some("**You:** hello\n\n**AI:** hi".into()));
+    });
+
+    let title_rest = vcx
+        .debug_bounds("ask-conv-title-c1")
+        .expect("row title drawn at rest");
+    hover(vcx, "ask-conv-c1");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.hovered_key().map(str::to_string)),
+        Some("ask-conv-c1".into()),
+        "hover must register on the rail row before checking More"
+    );
+    assert!(vcx.debug_bounds("ask-more-c1").is_some(), "More shows on hover");
+    let title_hovered = vcx
+        .debug_bounds("ask-conv-title-c1")
+        .expect("row title drawn on hover");
+    assert_eq!(
+        title_rest.size.width, title_hovered.size.width,
+        "More sits in the reply count's fixed slot so the title keeps its width"
+    );
+
+    // Clicking More opens the row menu; Up/Down/Escape walk and close it.
+    pressed_down(vcx, "ask-more-c1");
+    assert!(view.read_with(vcx, |v, _| v.row_menu_open()));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.row_menu_conversation().map(str::to_string)),
+        Some("c1".into())
+    );
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.row_menu_labels()),
+        vec!["Rename", "Pin", "Copy conversation"]
+    );
+    assert_eq!(view.read_with(vcx, |v, _| v.row_menu_highlighted()), Some(0));
+    press(vcx, "down");
+    assert_eq!(view.read_with(vcx, |v, _| v.row_menu_highlighted()), Some(1));
+    press(vcx, "down");
+    assert_eq!(view.read_with(vcx, |v, _| v.row_menu_highlighted()), Some(2));
+    press(vcx, "up");
+    assert_eq!(view.read_with(vcx, |v, _| v.row_menu_highlighted()), Some(1));
+    press(vcx, "escape");
+    assert!(!view.read_with(vcx, |v, _| v.row_menu_open()));
+
+    // Shift+F10 is dropped; the menu key opens the menu.
+    press(vcx, "shift-f10");
+    assert!(!view.read_with(vcx, |v, _| v.row_menu_open()));
+    press(vcx, "menu");
+    assert!(view.read_with(vcx, |v, _| v.row_menu_open()));
+    press(vcx, "down");
+    press(vcx, "enter");
+    assert!(fake.calls().contains(&AskCall::Pin("c1".into(), true)));
+    assert_eq!(view.read_with(vcx, |v, _| v.rail_days()[0].0), "Pinned");
+
+    // Right-click opens the menu showing "Unpin"; Copy conversation writes clipboard and shows "Copied".
+    right_click(vcx, "ask-conv-c1");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.row_menu_labels()),
+        vec!["Rename", "Unpin", "Copy conversation"]
+    );
+    click(vcx, "ask-row-menu-copy");
+    assert!(fake.calls().contains(&AskCall::Export("c1".into())));
+    let clip = vcx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clip.as_deref(), Some("**You:** hello\n\n**AI:** hi"));
+    assert!(view.read_with(vcx, |v, _| v.row_copied("c1")));
+    assert!(vcx.debug_bounds("ask-conv-copied-c1").is_some());
+    vcx.executor().advance_clock(Duration::from_millis(1500));
+    vcx.run_until_parked();
+    drawn(vcx);
+    assert!(!view.read_with(vcx, |v, _| v.row_copied("c1")));
+
+    // Unpin via row menu removes the Pinned group.
+    right_click(vcx, "ask-conv-c1");
+    click(vcx, "ask-row-menu-pin");
+    assert!(fake.calls().contains(&AskCall::Pin("c1".into(), false)));
+    assert_ne!(view.read_with(vcx, |v, _| v.rail_days()[0].0), "Pinned");
+
+    // Rename from menu selects the whole title; clearing and pressing Enter keeps the old name.
+    press(vcx, "menu");
+    press(vcx, "enter");
+    assert!(view.read_with(vcx, |v, _| v.rename_open()));
+    assert_eq!(
+        view.read_with(vcx, |v, cx| v.rename_selection(cx)),
+        Some(0.."Original title".len())
+    );
+    press(vcx, "backspace");
+    press(vcx, "enter");
+    assert!(!view.read_with(vcx, |v, _| v.rename_open()));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::Rename(..))));
+
+    // F2 renames the open chat and saves on Enter.
+    press(vcx, "f2");
+    assert!(view.read_with(vcx, |v, _| v.rename_open()));
+    vcx.simulate_input("Renamed chat");
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(fake
+        .calls()
+        .contains(&AskCall::Rename("c1".into(), "Renamed chat".into())));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.chat_title().to_string()),
+        "Renamed chat"
+    );
+
+    // An unsaved chat has no row, so F2 and Menu do nothing.
+    press(vcx, "ctrl-n");
+    assert_eq!(view.read_with(vcx, |v, _| v.conversation_id()), None);
+    press(vcx, "f2");
+    assert!(!view.read_with(vcx, |v, _| v.rename_open()));
+    press(vcx, "menu");
+    assert!(!view.read_with(vcx, |v, _| v.row_menu_open()));
+}
+
+/// D-B14, R-B17: With the rail closed and filtered to hide the open row far down the list, F2
+/// opens the rail, clears the hiding filter, scrolls the row into view, and focuses rename.
+#[gpui::test]
+fn f2_with_rail_closed_and_filtered_opens_rail_clears_filter_and_scrolls_row_into_view(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, _) = open(cx, |fake| {
+        let mut list = Vec::new();
+        for i in 0..25 {
+            let mut c = chat(&format!("c{i}"), (i as i64 + 1) * 10, i == 24, works());
+            c.title = format!("Thread {i:02}");
+            list.push(c);
+        }
+        *fake.conversations.lock().unwrap() = list;
+        *fake.turns.lock().unwrap() = spoken();
+    });
+    vcx.simulate_resize(size(px(800.0), px(460.0)));
+    drawn(vcx);
+
+    // Filter out c24, then close the rail with Ctrl+B.
+    vcx.update(|window, cx| {
+        view.update(cx, |v, cx| v.apply_intent(AskOpen::Conversations, window, cx))
+    });
+    vcx.simulate_input("Thread 00");
+    vcx.run_until_parked();
+    drawn(vcx);
+    assert!(vcx.debug_bounds("ask-conv-c24").is_none());
+    press(vcx, "ctrl-b");
+    assert!(!view.read_with(vcx, |v, _| v.sidebar_open));
+
+    press(vcx, "f2");
+    drawn(vcx);
+    assert!(view.read_with(vcx, |v, _| v.sidebar_open));
+    assert!(view.read_with(vcx, |v, _| v.rename_open()));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.rename_conversation().map(str::to_string)),
+        Some("c24".into())
+    );
+    let list = vcx.debug_bounds("ask-sidebar-list").expect("rail list drawn");
+    let row = vcx.debug_bounds("ask-conv-c24").expect("target row drawn");
+    assert!(
+        row.top() >= list.top() && row.bottom() <= list.bottom(),
+        "F2 must scroll target row into rail visible bounds: {row:?} vs {list:?}"
+    );
+}
+
+/// D-B14, R-B17: The row menu renders in the shared overlay layer and hit-tests on top of the
+/// rail without clicking through to rows beneath it; pressing Menu on an off-screen row scrolls
+/// the row into view.
+#[gpui::test]
+fn row_menu_hit_tests_on_top_of_the_rail_and_scrolls_offscreen_row_into_view(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        let mut list = Vec::new();
+        for i in 0..25 {
+            let mut c = chat(&format!("c{i}"), (i as i64 + 1) * 10, i == 0, works());
+            c.title = format!("Chat row {i:02}");
+            list.push(c);
+        }
+        *fake.conversations.lock().unwrap() = list;
+        *fake.turns.lock().unwrap() = spoken();
+    });
+    vcx.simulate_resize(size(px(800.0), px(460.0)));
+    drawn(vcx);
+
+    // Part 1: Open c0's menu; verify the menu overlaps a lower rail row and clicking the overlap
+    // hits the menu item instead of resuming the row underneath.
+    press(vcx, "menu");
+    assert!(view.read_with(vcx, |v, _| v.row_menu_open()));
+    let pin_bounds = vcx
+        .debug_bounds("ask-row-menu-pin")
+        .expect("Pin menu item drawn");
+    let under_row = [
+        ("c1", "ask-conv-c1"),
+        ("c2", "ask-conv-c2"),
+        ("c3", "ask-conv-c3"),
+        ("c4", "ask-conv-c4"),
+    ]
+    .into_iter()
+    .filter_map(|(id, sel)| vcx.debug_bounds(sel).map(|b| (id.to_string(), b)))
+    .find(|(_, b)| b.contains(&pin_bounds.center()));
+    let (under_id, _) = under_row.expect("menu item must sit over a rail row to prove z-order");
+    vcx.simulate_click(pin_bounds.center(), Modifiers::none());
+    vcx.run_until_parked();
+    drawn(vcx);
+    assert!(
+        fake.calls().contains(&AskCall::Pin("c0".into(), true)),
+        "click on overlapping point must hit the row menu's Pin action"
+    );
+    assert!(
+        !fake.calls().contains(&AskCall::Resume(under_id.clone())),
+        "click on the row menu must not pass through to rail row {under_id}"
+    );
+
+    // Part 2 (R-B17): c24 starts scrolled off-screen; pressing Menu scrolls it into view.
+    vcx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.shown_chat = Some("c24".into());
+            cx.notify();
+        })
+    });
+    drawn(vcx);
+    let list_before = vcx.debug_bounds("ask-sidebar-list").expect("rail list drawn");
+    let row_before = vcx.debug_bounds("ask-conv-c24").expect("c24 laid out");
+    assert!(
+        row_before.bottom() > list_before.bottom(),
+        "c24 must start scrolled below the rail viewport before Menu: {row_before:?} vs {list_before:?}"
+    );
+    press(vcx, "menu");
+    drawn(vcx);
+    assert!(view.read_with(vcx, |v, _| v.row_menu_open()));
+    assert!(vcx.debug_bounds("ask-row-menu").is_some());
+    let list_after = vcx.debug_bounds("ask-sidebar-list").expect("rail list drawn");
+    let row_after = vcx.debug_bounds("ask-conv-c24").expect("c24 drawn");
+    assert!(
+        row_after.top() >= list_after.top() && row_after.bottom() <= list_after.bottom(),
+        "Menu must scroll c24 into the rail viewport: {row_after:?} vs {list_after:?}"
+    );
+}
+
+/// R-B13: Focus decides who owns every key — editor vs composer, F2 + Ctrl+M + Escape + Enter,
+/// rail filter over an approval card, Escape in row menu during streaming, and an approval card
+/// arriving while rename has focus.
+#[gpui::test]
+fn key_ownership_routes_strictly_by_focus_for_editor_rename_filter_menu_and_cards(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![
+            chat("c1", 10, true, works()),
+            chat("c2", 20, false, works()),
+        ];
+        *fake.turns.lock().unwrap() = spoken();
+        *fake.choices.lock().unwrap() = three();
+    });
+
+    // 1. Editor open, click composer, type & Enter sends composer's question and leaves edit unsent.
+    press(vcx, "up");
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    assert!(vcx.update(|window, cx| view.read(cx).editor_focused(window, cx)));
+    compose(&view, vcx, "from composer");
+    assert!(composer_focused(&view, vcx));
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    press(vcx, "enter");
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::FollowUp(_, id, q) if id == "c1" && q == "from composer")));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Edit(..))));
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Done(Finished::default())],
+        false,
+    );
+
+    // 2. F2, type "Trip", Ctrl+M, Escape, Enter: saves once and sends nothing.
+    let sends_before = sent(&fake).len();
+    press(vcx, "f2");
+    vcx.simulate_input("Trip");
+    vcx.run_until_parked();
+    press(vcx, "ctrl-m");
+    assert!(picker_open(&view, vcx));
+    press(vcx, "escape");
+    assert!(!picker_open(&view, vcx));
+    press(vcx, "enter");
+    let rename_calls: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, AskCall::Rename(..)))
+        .collect();
+    assert_eq!(
+        rename_calls,
+        vec![AskCall::Rename("c1".into(), "Trip".into())],
+        "F2 -> Ctrl+M -> Escape -> Enter must save once and never twice"
+    );
+    assert_eq!(sent(&fake).len(), sends_before, "Enter after closing picker sends nothing");
+
+    // 3. Enter in the rail filter with an approval card up opens the row and approves nothing.
+    changes(&view, vcx, vec![AskStreamEvent::Asking(Some(card()))], false);
+    vcx.update(|_, cx| view.update(cx, |v, _| v.mark_approval_settled_for_test()));
+    vcx.update(|window, cx| {
+        view.update(cx, |v, cx| v.apply_intent(AskOpen::Conversations, window, cx))
+    });
+    vcx.run_until_parked();
+    press(vcx, "down");
+    press(vcx, "down");
+    press(vcx, "enter");
+    assert!(fake.calls().contains(&AskCall::Resume("c2".into())));
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, AskCall::Decide(..))),
+        "Enter in rail filter must not approve the pending card"
+    );
+
+    // 4. Escape in the row menu during an answer closes the menu and does not stop the turn.
+    compose(&view, vcx, "keep streaming");
+    press(vcx, "enter");
+    assert!(view.read_with(vcx, |v, _| v.streaming));
+    press(vcx, "menu");
+    assert!(view.read_with(vcx, |v, _| v.row_menu_open()));
+    press(vcx, "escape");
+    assert!(!view.read_with(vcx, |v, _| v.row_menu_open()));
+    assert!(view.read_with(vcx, |v, _| v.streaming));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Stop | AskCall::StopTurn(_))));
+
+    // 5. Approval card arriving while rename field is focused leaves the field focused.
+    press(vcx, "f2");
+    assert!(vcx.update(|window, cx| view.read(cx).rename_focused(window, cx)));
+    changes(&view, vcx, vec![AskStreamEvent::Asking(Some(card()))], false);
+    vcx.update(|_, cx| view.update(cx, |v, _| v.mark_approval_settled_for_test()));
+    assert!(
+        vcx.update(|window, cx| view.read(cx).rename_focused(window, cx)),
+        "an arriving approval card must leave the rename field focused"
+    );
+    vcx.simulate_input("Card safe");
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(fake
+        .calls()
+        .contains(&AskCall::Rename("c2".into(), "Card safe".into())));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Decide(..))));
+    assert!(view.read_with(vcx, |v, _| v.asking.is_some()));
+}
+
+/// R-B27 & R-B43: Focus never lands nowhere — F2 -> type -> Enter -> type "x" lands in composer;
+/// Edit -> Send -> Escape stops the answer; blur restores composer in standalone AskView without
+/// hijacking focus in the launcher's embedded view.
+#[gpui::test]
+fn focus_never_lands_nowhere_after_rename_or_edit_and_embedded_does_not_steal_focus(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        one_open_chat(fake, works());
+    });
+
+    // F2, type, Enter, type "x": composer holds "x".
+    press(vcx, "f2");
+    vcx.simulate_input("New title");
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(composer_focused(&view, vcx));
+    vcx.simulate_input("x");
+    vcx.run_until_parked();
+    assert_eq!(composer_text(&view, vcx), "x");
+
+    // Edit, Send, Escape stops the answer.
+    compose(&view, vcx, "");
+    press(vcx, "up");
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    vcx.simulate_input(" revised");
+    vcx.run_until_parked();
+    click(vcx, "ask-edit-send");
+    assert!(view.read_with(vcx, |v, _| v.streaming));
+    press(vcx, "escape");
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::StopTurn(_))));
+
+    // Window blur triggers on_focus_lost fallback to composer in standalone AskView.
+    vcx.update(|window, cx| window.blur(cx));
+    drawn(vcx);
+    assert!(
+        composer_focused(&view, vcx),
+        "on_focus_lost must restore focus to the composer in standalone AskView"
+    );
+
+    // R-B43: Embedded view in the launcher never registers on_focus_lost to steal focus.
+    let mut launcher = open_over(cx, launcher_brain(|_| {}));
+    launcher.typed("what is rust");
+    launcher.pressed("tab");
+    launcher.brain.fake_ask().bus.publish::<AiSaid>("Rust.".into());
+    launcher.cx.run_until_parked();
+    launcher.cx.update(|window, cx| window.blur(cx));
+    launcher.cx.run_until_parked();
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    let embedded_composer_focused = launcher.view.read_with(launcher.cx, |view, cx| {
+        view.answer_view()
+            .is_some_and(|answer| answer.read(cx).composer_text(cx) == "hijacked")
+    });
+    assert!(!embedded_composer_focused);
+    let embedded_took_focus = launcher.cx.update(|window, cx| {
+        launcher.view.read(cx).answer_view().is_some_and(|answer| {
+            answer.read(cx).composer_focused(window, cx)
+        })
+    });
+    assert!(
+        !embedded_took_focus,
+        "embedded AskView must not register on_focus_lost or focus its unused composer"
+    );
+}
+
+/// R-B29: A rename belongs to its row — clicking another row saves it; Escape cancels and never
+/// saves later; forgetting that row discards it without saving.
+#[gpui::test]
+fn rename_belongs_to_its_row_saves_on_row_switch_and_discards_on_escape_or_forget(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        let mut c1 = chat("c1", 10, true, works());
+        c1.title = "Alpha".into();
+        let mut c2 = chat("c2", 20, false, works());
+        c2.title = "Beta".into();
+        *fake.conversations.lock().unwrap() = vec![c1, c2];
+        *fake.turns.lock().unwrap() = spoken();
+    });
+
+    // F2, type "Trip", click another row -> saves "Trip" on c1 once; reloading shows "Trip".
+    press(vcx, "f2");
+    vcx.simulate_input("Trip");
+    vcx.run_until_parked();
+    pressed_down(vcx, "ask-conv-c2");
+    assert!(fake.calls().contains(&AskCall::Resume("c2".into())));
+    let c1_renames: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, AskCall::Rename(id, _) if id == "c1"))
+        .collect();
+    assert_eq!(c1_renames, vec![AskCall::Rename("c1".into(), "Trip".into())]);
+    changes(&view, vcx, Vec::new(), true);
+    let c1_title = view.read_with(vcx, |v, _| {
+        v.conversations
+            .iter()
+            .find(|c| c.id == "c1")
+            .map(|c| c.title.clone())
+    });
+    assert_eq!(c1_title.as_deref(), Some("Trip"));
+
+    // Escape cancels rename; clicking another row afterward must not save it.
+    press(vcx, "f2");
+    vcx.simulate_input("Never saved");
+    vcx.run_until_parked();
+    press(vcx, "escape");
+    pressed_down(vcx, "ask-conv-c1");
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Rename(id, _) if id == "c2")));
+
+    // Forgetting the row being renamed discards the rename without saving.
+    press(vcx, "f2");
+    vcx.simulate_input("Forgotten");
+    vcx.run_until_parked();
+    vcx.update(|_, cx| view.update(cx, |v, cx| v.press_bin("c1".into(), cx)));
+    vcx.update(|_, cx| view.update(cx, |v, cx| v.press_bin("c1".into(), cx)));
+    vcx.run_until_parked();
+    drawn(vcx);
+    assert!(!view.read_with(vcx, |v, _| v.rename_open()));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Rename(_, title) if title == "Forgotten")));
+}
+
+/// R-B30: Clicking More on row B while an answer streams in A opens B's menu without touching
+/// or stopping A, and pressing More a second time closes B's menu cleanly.
+#[gpui::test]
+fn more_opens_another_rows_menu_without_touching_a_streaming_chat(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![
+            chat("c1", 10, true, works()),
+            chat("c2", 20, false, works()),
+        ];
+        *fake.turns.lock().unwrap() = spoken();
+    });
+    compose(&view, vcx, "stream in A");
+    press(vcx, "enter");
+    assert!(view.read_with(vcx, |v, _| v.streaming));
+    assert_eq!(view.read_with(vcx, |v, _| v.conversation_id()).as_deref(), Some("c1"));
+
+    hover(vcx, "ask-conv-c2");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.hovered_key().map(str::to_string)),
+        Some("ask-conv-c2".into()),
+        "hover must land on row B before pressing More"
+    );
+    pressed_down(vcx, "ask-more-c2");
+
+    assert!(view.read_with(vcx, |v, _| v.row_menu_open()));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.row_menu_conversation().map(str::to_string)),
+        Some("c2".into())
+    );
+    assert_eq!(view.read_with(vcx, |v, _| v.conversation_id()).as_deref(), Some("c1"));
+    assert!(view.read_with(vcx, |v, _| v.streaming));
+    assert!(!fake.calls().contains(&AskCall::Resume("c2".into())));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Stop | AskCall::StopTurn(_))));
+
+    // Pressing More again toggles B's menu closed (outside-press excludes opener).
+    pressed_down(vcx, "ask-more-c2");
+    assert!(!view.read_with(vcx, |v, _| v.row_menu_open()));
+}
+
+/// R-B32: Composer row shrinks by viewport width steps (chip -> money-only tally -> drop "sends"
+/// -> hide tally -> hide keycap) so at 560 px with rail open, tally and "· Extra high", the send
+/// button still lies completely inside the composer.
+#[gpui::test]
+fn composer_row_fits_560px_with_rail_open_tally_and_extra_high(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(cx, |fake| {
+        let mut c = chat("c1", 10, true, works());
+        if let Some(w) = c.who.as_mut() {
+            w.model_name = "Gemini 3.8 Pro Experimental Ultra Preview".into();
+            w.effort = "Extra high".into();
+        }
+        *fake.conversations.lock().unwrap() = vec![c];
+        *fake.turns.lock().unwrap() = spoken();
+        *fake.spent.lock().unwrap() = Spent {
+            input: 900,
+            output: 340,
+            cost: Some(0.02),
+            answers: 1,
+            ..Default::default()
+        };
+    });
+
+    // Step 1: Wide (920 px) — full tally (money + tokens) and full keycap ("Enter sends").
+    vcx.simulate_resize(size(px(920.0), px(600.0)));
+    drawn(vcx);
+    assert!(vcx.debug_bounds("ask-tally").is_some());
+    assert!(vcx.debug_bounds("ask-tally-detail").is_some());
+    assert!(vcx.debug_bounds("ask-send-key").is_some());
+    assert!(vcx.debug_bounds("ask-send-key-word").is_some());
+
+    // Step 2: 760 px with rail open — tally shows money only; keycap still has "sends".
+    vcx.simulate_resize(size(px(760.0), px(500.0)));
+    drawn(vcx);
+    assert!(vcx.debug_bounds("ask-tally").is_some());
+    assert!(vcx.debug_bounds("ask-tally-detail").is_none());
+    assert!(vcx.debug_bounds("ask-send-key-word").is_some());
+
+    // Step 3: 720 px with rail open — keycap drops "sends".
+    vcx.simulate_resize(size(px(720.0), px(500.0)));
+    drawn(vcx);
+    assert!(vcx.debug_bounds("ask-tally").is_some());
+    assert!(vcx.debug_bounds("ask-send-key").is_some());
+    assert!(vcx.debug_bounds("ask-send-key-word").is_none());
+
+    // Step 4: 640 px with rail open — tally hides; keycap stays.
+    vcx.simulate_resize(size(px(640.0), px(500.0)));
+    drawn(vcx);
+    assert!(vcx.debug_bounds("ask-tally").is_none());
+    assert!(vcx.debug_bounds("ask-send-key").is_some());
+
+    // Step 5: 560 px with rail open — keycap hides and send button stays inside composer.
+    vcx.simulate_resize(size(px(560.0), px(500.0)));
+    drawn(vcx);
+    assert!(view.read_with(vcx, |v, _| v.sidebar_open));
+    assert!(vcx.debug_bounds("ask-tally").is_none());
+    assert!(vcx.debug_bounds("ask-send-key").is_none());
+    let composer = vcx.debug_bounds("ask-composer").expect("composer drawn");
+    let send = vcx.debug_bounds("ask-send-btn").expect("send button drawn");
+    assert!(
+        send.left() >= composer.left()
+            && send.right() <= composer.right()
+            && send.top() >= composer.top()
+            && send.bottom() <= composer.bottom(),
+        "send button must lie inside composer at 560 px: {send:?} vs {composer:?}"
+    );
+}
+
+/// R-B33: IME composition belongs to the active field across composer, editor and rename —
+/// Enter and Escape while text is marked do not send, submit, cancel or save; after commit they do.
+#[gpui::test]
+fn ime_composition_keeps_enter_and_escape_in_composer_editor_and_rename(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        one_open_chat(fake, works());
+    });
+
+    // 1. Composer IME composition: Enter does not send while marked, sends after commit.
+    let composer = view.read_with(vcx, |v, _| v.composer_input().clone());
+    vcx.update(|window, cx| {
+        composer.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+        })
+    });
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(sent(&fake).is_empty(), "Enter during composer IME must not send");
+    vcx.update(|window, cx| {
+        composer.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "\u{4f60}\u{597d}", window, cx)
+        })
+    });
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert_eq!(sent(&fake).len(), 1, "Enter after composer IME commit must send");
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Done(Finished::default())],
+        false,
+    );
+
+    // 2. Editor IME composition: Enter/Escape while marked stay in editor; Enter after commit submits.
+    press(vcx, "up");
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    let editor = view
+        .read_with(vcx, |v, _| v.editor_input().cloned())
+        .expect("editor input");
+    vcx.update(|window, cx| {
+        editor.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+        })
+    });
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Edit(..))));
+    vcx.update(|window, cx| {
+        editor.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "hao", None, window, cx)
+        })
+    });
+    vcx.run_until_parked();
+    press(vcx, "escape");
+    assert!(
+        view.read_with(vcx, |v, _| v.editor_open()),
+        "Escape during editor IME must not cancel the editor"
+    );
+    vcx.update(|window, cx| {
+        editor.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "\u{4f60}\u{597d}", window, cx)
+        })
+    });
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Edit(..))));
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Done(Finished::default())],
+        false,
+    );
+
+    // 3. Rename IME composition: Enter/Escape while marked stay in rename; Enter after commit saves.
+    press(vcx, "f2");
+    assert!(view.read_with(vcx, |v, _| v.rename_open()));
+    let rename = view
+        .read_with(vcx, |v, _| v.rename_input().cloned())
+        .expect("rename input");
+    vcx.update(|window, cx| {
+        rename.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "ni", None, window, cx)
+        })
+    });
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(view.read_with(vcx, |v, _| v.rename_open()));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Rename(..))));
+    vcx.update(|window, cx| {
+        rename.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "hao", None, window, cx)
+        })
+    });
+    vcx.run_until_parked();
+    press(vcx, "escape");
+    assert!(
+        view.read_with(vcx, |v, _| v.rename_open()),
+        "Escape during rename IME must not cancel the rename"
+    );
+    vcx.update(|window, cx| {
+        rename.update(cx, |field, cx| {
+            field.replace_text_in_range(None, "\u{4f60}\u{597d}", window, cx)
+        })
+    });
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(!view.read_with(vcx, |v, _| v.rename_open()));
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::Rename(id, title) if id == "c1" && title.contains("\u{4f60}\u{597d}"))));
 }

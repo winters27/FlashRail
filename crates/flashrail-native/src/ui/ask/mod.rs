@@ -16,11 +16,12 @@ pub mod edit;
 pub mod events;
 pub mod markdown;
 pub mod picker;
+pub mod row_menu;
 pub mod standing;
 pub mod verbs;
 
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,6 +53,7 @@ use crate::ui::ask::chip::{chip, chip_label, ChipView};
 use crate::ui::ask::edit::{Editor, ReopenEditor};
 use crate::ui::ask::events::{AskChanges, AskEvents, AskStreamEvent};
 use crate::ui::ask::picker::Picker;
+use crate::ui::ask::row_menu::{rail_group_head, Rename, RowMenu};
 use crate::ui::ask::standing::{standing_banner, Banner, BannerButton, Pasted, Press, TipOn};
 use crate::ui::ask::markdown::{
     parse_blocks, render_heading_interactive, render_inline_interactive,
@@ -138,6 +140,10 @@ const META_TEXT: f32 = 12.0;
 const MICRO_TEXT: f32 = 10.0;
 const TALLY_DOT: f32 = 6.0;
 const CARRIED_NAME: f32 = 180.0;
+const COMPOSER_MONEY_ONLY_W: f32 = 560.0;
+const COMPOSER_DROP_SENDS_W: f32 = 460.0;
+const COMPOSER_HIDE_TALLY_W: f32 = 410.0;
+const COMPOSER_HIDE_KEYCAP_W: f32 = 310.0;
 
 /// A size somebody would say out loud.
 fn said_size(bytes: usize) -> String {
@@ -748,8 +754,10 @@ pub struct AskView {
     pub sidebar_open: bool,
     sidebar_filter: Entity<InputState>,
     sidebar_query: String,
-    sidebar_selected: Option<usize>,
+    sidebar_selected: Option<String>,
     armed_delete: Option<String>,
+    row_menu: Option<RowMenu>,
+    rename: Option<Rename>,
 
     composer: Entity<TextareaState>,
     pub attachments: Vec<Attached>,
@@ -786,6 +794,8 @@ pub struct AskView {
     shown: bool,
     feed: Option<Feed>,
     picker: Option<Picker>,
+    picker_return_focus: Option<FocusHandle>,
+    picker_focus_sub: Option<Subscription>,
     pasted: Option<Pasted>,
     key_rounds: u64,
     banner_focus: Vec<FocusHandle>,
@@ -808,6 +818,8 @@ pub struct AskView {
     again_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     transcript_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    row_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    more_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -826,12 +838,41 @@ fn noted(at: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
         .size_full()
 }
 
+/// A canvas filling a rail row that records its bounds by conversation id.
+fn noted_row(
+    map: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    id: String,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            map.borrow_mut().insert(id.clone(), bounds);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 impl AskView {
     pub fn new(
         brain: Arc<dyn AskBrain>,
         look: Look,
         face: Typeface,
         frosted: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(brain, look, face, frosted, false, window, cx)
+    }
+
+    fn build(
+        brain: Arc<dyn AskBrain>,
+        look: Look,
+        face: Typeface,
+        frosted: bool,
+        embedded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -880,6 +921,21 @@ impl AskView {
                 })
             },
         );
+
+        let mut subscriptions = vec![filter_sub, composer_sub, activation_sub];
+        if !embedded {
+            let focus_lost_sub = cx.on_focus_lost(window, |view: &mut AskView, window, cx| {
+                guard("ask focus lost", || {
+                    if view.closed || view.embedded {
+                        return;
+                    }
+                    if !view.has_focused_owner(window, cx) {
+                        view.composer.update(cx, |input, cx| input.focus(window, cx));
+                    }
+                })
+            });
+            subscriptions.push(focus_lost_sub);
+        }
 
         let mut view = Self {
             brain,
@@ -932,11 +988,13 @@ impl AskView {
             asking: None,
             approval_shown_at: None,
             saw_live_asking: false,
-            sidebar_open: true,
+            sidebar_open: !embedded,
             sidebar_filter,
             sidebar_query: String::new(),
             sidebar_selected: None,
             armed_delete: None,
+            row_menu: None,
+            rename: None,
             composer,
             attachments: Vec::new(),
             transcript_scroll: ScrollHandle::new(),
@@ -955,10 +1013,12 @@ impl AskView {
             scale: f32::from(window.scale_factor()),
             closed: false,
             on_closed: None,
-            embedded: false,
+            embedded,
             shown: true,
             feed: None,
             picker: None,
+            picker_return_focus: None,
+            picker_focus_sub: None,
             pasted: None,
             key_rounds: 0,
             banner_focus: Vec::new(),
@@ -980,7 +1040,9 @@ impl AskView {
             again_bounds: Rc::new(Cell::new(None)),
             transcript_bounds: Rc::new(Cell::new(None)),
             editor_bounds: Rc::new(Cell::new(None)),
-            _subscriptions: vec![filter_sub, composer_sub, activation_sub],
+            row_bounds: Rc::new(RefCell::new(HashMap::new())),
+            more_bounds: Rc::new(Cell::new(None)),
+            _subscriptions: subscriptions,
         };
         view.load_initial(cx);
         view
@@ -997,9 +1059,7 @@ impl AskView {
         cx: &mut Context<Self>,
     ) -> Self {
         let events = brain.subscribe();
-        let mut view = Self::new(brain, look, face, true, window, cx);
-        view.embedded = true;
-        view.sidebar_open = false;
+        let mut view = Self::build(brain, look, face, true, true, window, cx);
         if let Some(events) = events {
             view.events = Some(events.clone());
             view.feed = Some(Feed::bridge(events, cx));
@@ -1039,6 +1099,172 @@ impl AskView {
     /// Moves keyboard focus to the composer's model-and-effort chip.
     pub fn focus_chip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.chip_focus, cx);
+    }
+
+    /// The composer input entity, for IME tests.
+    pub fn composer_input(&self) -> &Entity<TextareaState> {
+        &self.composer
+    }
+
+    /// The active in-place editor input entity, for IME tests.
+    pub fn editor_input(&self) -> Option<&Entity<TextareaState>> {
+        self.editor.as_ref().map(|ed| &ed.state)
+    }
+
+    /// The conversation id currently highlighted by keyboard navigation in the rail.
+    pub fn sidebar_selected_id(&self) -> Option<&str> {
+        self.sidebar_selected.as_deref()
+    }
+
+    /// The element key currently marked hovered, for hover tests.
+    pub fn hovered_key(&self) -> Option<&str> {
+        self.hovered.as_deref()
+    }
+
+    /// Whether the rail's filter field has keyboard focus.
+    pub(super) fn sidebar_filter_focused(&self, window: &Window, cx: &App) -> bool {
+        self.sidebar_open
+            && self
+                .sidebar_filter
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+    }
+
+    /// Whether the model picker or any focusable control inside it has keyboard focus.
+    pub(super) fn picker_focused(&self, window: &Window, cx: &App) -> bool {
+        self.picker.as_ref().is_some_and(|p| {
+            p.focus.is_focused(window)
+                || p.focus.contains_focused(window, cx)
+                || p.search.read(cx).focus_handle(cx).is_focused(window)
+        })
+    }
+
+    /// Whether any owned overlay or field (picker, row menu, rename, editor, rail filter) holds focus.
+    pub(super) fn has_focused_owner(&self, window: &Window, cx: &App) -> bool {
+        self.picker_focused(window, cx)
+            || self.row_menu_focused(window, cx)
+            || self.rename_focused(window, cx)
+            || self.editor_focused(window, cx)
+            || self.sidebar_filter_focused(window, cx)
+    }
+
+    fn is_live_focus_target(&self, handle: &FocusHandle, cx: &App) -> bool {
+        if handle == &self.composer.read(cx).focus_handle(cx) {
+            return true;
+        }
+        if self.sidebar_open && handle == &self.sidebar_filter.read(cx).focus_handle(cx) {
+            return true;
+        }
+        if handle == &self.chip_focus {
+            return true;
+        }
+        if !self.tally().is_empty() && handle == &self.tally_focus {
+            return true;
+        }
+        let banner_buttons = self.banner().map_or(0, |b| b.buttons.len());
+        if self
+            .banner_focus
+            .iter()
+            .take(banner_buttons)
+            .any(|h| h == handle)
+        {
+            return true;
+        }
+        if let Some(ed) = &self.editor {
+            if handle == &ed.state.read(cx).focus_handle(cx) {
+                return true;
+            }
+        }
+        if let Some(ren) = &self.rename {
+            if handle == &ren.state.read(cx).focus_handle(cx) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Restores focus to `target` if its owner is still mounted, falling back to the composer.
+    pub(super) fn restore_focus(
+        &self,
+        target: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(handle) = target.filter(|h| self.is_live_focus_target(h, cx)) {
+            window.focus(&handle, cx);
+        } else {
+            self.composer.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
+    /// Drops the open picker silently without moving focus.
+    pub(super) fn drop_picker(&mut self) {
+        self.picker = None;
+        self.picker_focus_sub = None;
+        self.picker_return_focus = None;
+    }
+
+    /// Opens the picker while recording which handle held focus before it opened, and closes
+    /// it automatically when focus leaves it.
+    pub(super) fn open_picker_remembering_focus(
+        &mut self,
+        from_capsule: bool,
+        for_default: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = if let Some(menu) = self.row_menu.take() {
+            menu.return_focus
+        } else {
+            window.focused(cx)
+        };
+        self.save_rename_no_focus(cx);
+        self.open_picker(from_capsule, for_default, window, cx);
+        if let Some(focus) = self.picker.as_ref().map(|p| p.focus.clone()) {
+            self.picker_return_focus = prev;
+            self.picker_focus_sub = Some(cx.on_focus_out(
+                &focus,
+                window,
+                |view: &mut AskView, _, _, cx| {
+                    guard("ask picker blur", || {
+                        if view.picker.take().is_some() {
+                            view.picker_focus_sub = None;
+                            view.picker_return_focus = None;
+                            cx.notify();
+                        }
+                    })
+                },
+            ));
+        }
+    }
+
+    /// Toggles the picker while preserving the focus handle to return to on close.
+    pub(super) fn toggle_picker_remembering_focus(
+        &mut self,
+        from_capsule: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker.is_some() {
+            self.close_picker_restoring_focus(window, cx);
+        } else {
+            self.open_picker_remembering_focus(from_capsule, false, window, cx);
+        }
+    }
+
+    /// Closes the picker and hands focus back to what had it before opening (or the composer).
+    pub(super) fn close_picker_restoring_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.picker_focus_sub = None;
+        let back = self.picker_return_focus.take();
+        if self.picker.take().is_some() {
+            self.restore_focus(back, window, cx);
+            cx.notify();
+        }
     }
 
     pub fn set_on_closed(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
@@ -1189,6 +1415,9 @@ impl AskView {
             return;
         }
         self.closed = true;
+        self.drop_picker();
+        self.drop_row_menu();
+        self.save_rename_no_focus(cx);
         self.drop_editor();
         if !self.embedded || self.asking.is_some() {
             self.brain.ai_refuse_pending();
@@ -1532,7 +1761,7 @@ impl AskView {
         self.conversations_at = now_secs();
     }
 
-    /// The rail's rows, newest first: those whose title holds what the well says.
+    /// The rail's rows, pinned first then newest first: those whose title holds what the well says.
     fn filtered_conversations(&self) -> Vec<&Summary> {
         let needle = self.sidebar_query.trim().to_lowercase();
         let mut rows: Vec<&Summary> = self
@@ -1540,32 +1769,59 @@ impl AskView {
             .iter()
             .filter(|c| needle.is_empty() || c.title.to_lowercase().contains(&needle))
             .collect();
-        rows.sort_by_key(|c| c.age);
+        rows.sort_by_key(|c| (!c.pinned, c.age));
         rows
     }
 
-    /// The rail's rows by the calendar day each was last spoken to, each with its place in
-    /// [`Self::filtered_conversations`], which the keyboard walks.
-    fn rail_groups(&self) -> Vec<(Day, Vec<(usize, &Summary)>)> {
+    /// The rail's rows grouped under "Pinned" (when any are pinned) and then by calendar day,
+    /// each carrying its position in [`Self::filtered_conversations`].
+    fn rail_groups(&self) -> Vec<(&'static str, Vec<(usize, &Summary)>)> {
         let midnight = local_midnight();
-        let mut groups: Vec<(Day, Vec<(usize, &Summary)>)> = Vec::new();
+        let mut pinned: Vec<(usize, &Summary)> = Vec::new();
+        let mut by_day: Vec<(Day, Vec<(usize, &Summary)>)> = Vec::new();
         for (at, row) in self.filtered_conversations().into_iter().enumerate() {
-            let day = Day::of(self.conversations_at - row.age, midnight);
-            match groups.last_mut() {
-                Some((last, rows)) if *last == day => rows.push((at, row)),
-                _ => groups.push((day, vec![(at, row)])),
+            if row.pinned {
+                pinned.push((at, row));
+            } else {
+                let day = Day::of(self.conversations_at - row.age, midnight);
+                match by_day.last_mut() {
+                    Some((last, rows)) if *last == day => rows.push((at, row)),
+                    _ => by_day.push((day, vec![(at, row)])),
+                }
             }
+        }
+        let mut groups: Vec<(&'static str, Vec<(usize, &Summary)>)> = Vec::new();
+        if !pinned.is_empty() {
+            groups.push(("Pinned", pinned));
+        }
+        for (day, rows) in by_day {
+            groups.push((day.label(), rows));
         }
         groups
     }
 
-    /// The rail as it reads: each day's label and the titles under it.
+    /// Child index of conversation `id` inside `ask-sidebar-list`, counting Pinned and day heads.
+    pub(super) fn rail_list_index(&self, id: &str) -> Option<usize> {
+        let mut idx = 0usize;
+        for (_, rows) in self.rail_groups() {
+            idx += 1;
+            for (_, row) in rows {
+                if row.id == id {
+                    return Some(idx);
+                }
+                idx += 1;
+            }
+        }
+        None
+    }
+
+    /// The rail as it reads: each group's label ("Pinned" then calendar days) and the titles under it.
     pub fn rail_days(&self) -> Vec<(&'static str, Vec<String>)> {
         self.rail_groups()
             .into_iter()
-            .map(|(day, rows)| {
+            .map(|(label, rows)| {
                 (
-                    day.label(),
+                    label,
                     rows.into_iter().map(|(_, row)| row.title.clone()).collect(),
                 )
             })
@@ -1631,6 +1887,14 @@ impl AskView {
         }
         if let Some(editor) = self.editor.as_ref().map(|ed| ed.state.clone()) {
             if editor
+                .update(cx, |input, cx| input.marked_text_range(window, cx))
+                .is_some()
+            {
+                return true;
+            }
+        }
+        if let Some(rename) = self.rename.as_ref().map(|ren| ren.state.clone()) {
+            if rename
                 .update(cx, |input, cx| input.marked_text_range(window, cx))
                 .is_some()
             {
@@ -1892,6 +2156,8 @@ impl AskView {
     fn set_asking(&mut self, card: Option<Asking>, cx: &mut Context<Self>) {
         self.asking = card;
         if self.asking.is_some() && self.picker.take().is_some() {
+            self.picker_focus_sub = None;
+            self.picker_return_focus = None;
             self.focus_composer_soon = true;
         }
         if self.asking.is_some() {
@@ -2195,6 +2461,8 @@ impl AskView {
         cx: &mut Context<Self>,
     ) {
         self.shown_chat = None;
+        self.drop_row_menu();
+        self.save_rename_no_focus(cx);
         self.close_editor_keeping_draft(cx);
         self.turn_notes.clear();
         self.failed = None;
@@ -2343,6 +2611,8 @@ impl AskView {
             return;
         }
         self.shown_chat = None;
+        self.drop_row_menu();
+        self.save_rename_no_focus(cx);
         self.close_editor_keeping_draft(cx);
         self.refused = None;
         self.pasted = None;
@@ -2450,6 +2720,9 @@ impl AskView {
         self.load_gen = self.load_gen.wrapping_add(1);
         let gen = self.load_gen;
         self.shown_chat = None;
+        self.drop_picker();
+        self.drop_row_menu();
+        self.save_rename_no_focus(cx);
         self.drop_editor();
         self.clear_pending_approval();
         if self.streaming || self.in_flight_turn {
@@ -2482,6 +2755,8 @@ impl AskView {
     fn resume_conversation(&mut self, id: String, cx: &mut Context<Self>) {
         self.load_gen = self.load_gen.wrapping_add(1);
         let gen = self.load_gen;
+        self.drop_row_menu();
+        self.save_rename_no_focus(cx);
         self.drop_editor();
         self.clear_pending_approval();
         if self.streaming || self.in_flight_turn {
@@ -2511,10 +2786,29 @@ impl AskView {
     fn forget_conversation(&mut self, id: String, cx: &mut Context<Self>) {
         let was_open = self.shown_chat.as_deref() == Some(id.as_str());
         self.armed_delete = None;
+        if self
+            .row_menu
+            .as_ref()
+            .is_some_and(|m| m.conversation == id)
+        {
+            self.drop_row_menu();
+        }
+        if self
+            .rename
+            .as_ref()
+            .is_some_and(|r| r.conversation == id)
+        {
+            self.discard_rename();
+        }
+        if self.sidebar_selected.as_deref() == Some(id.as_str()) {
+            self.sidebar_selected = None;
+        }
         if was_open {
             self.load_gen = self.load_gen.wrapping_add(1);
             let gen = self.load_gen;
             self.shown_chat = None;
+            self.drop_row_menu();
+            self.save_rename_no_focus(cx);
             self.drop_editor();
             self.clear_pending_approval();
             if self.streaming || self.in_flight_turn {
@@ -2702,125 +2996,168 @@ impl AskView {
     ) -> bool {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
+        let plain = !mods.shift && !mods.control && !mods.alt && !mods.platform;
 
-        // Global Ask window chords.
+        // Step 1: Window chords act whatever is focused.
         if mods.control && !mods.alt && !mods.platform {
             match key {
                 "n" | "N" => {
-                    self.close_picker(window, cx);
+                    self.drop_picker();
+                    self.drop_row_menu();
+                    self.save_rename_no_focus(cx);
                     self.start_new_chat(window, cx);
                     return true;
                 }
                 "b" | "B" => {
+                    self.close_picker_restoring_focus(window, cx);
+                    self.close_row_menu(true, window, cx);
+                    self.save_rename_no_focus(cx);
                     self.sidebar_open = !self.sidebar_open;
+                    if !self.sidebar_open
+                        && self
+                            .sidebar_filter
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window)
+                    {
+                        self.composer.update(cx, |input, cx| input.focus(window, cx));
+                    }
                     cx.notify();
                     return true;
                 }
                 "w" | "W" => {
-                    self.close_picker(window, cx);
+                    self.drop_picker();
+                    self.drop_row_menu();
+                    self.save_rename_no_focus(cx);
                     self.will_close(window, cx);
                     window.remove_window();
                     return true;
                 }
                 "," => {
+                    self.close_picker_restoring_focus(window, cx);
+                    self.close_row_menu(true, window, cx);
+                    self.save_rename_no_focus(cx);
                     self.brain.open_settings(Some("ai".to_string()));
                     return true;
                 }
                 "m" | "M" if !mods.shift && !self.embedded => {
-                    self.toggle_picker(false, window, cx);
+                    self.toggle_picker_remembering_focus(false, window, cx);
                     return true;
                 }
                 _ => {}
             }
         }
-
-        let composing = self.ime_composing(window, cx);
-
-        if !composing {
-            if let Some(taken) = self.picker_key(event, window, cx) {
-                return taken;
-            }
-            if self.editor_key(event, window, cx) {
-                return true;
-            }
-            if self.chip_focus.is_focused(window)
-                && !mods.shift
-                && !mods.control
-                && !mods.alt
-                && !mods.platform
-                && matches!(key, "enter" | "space")
-            {
-                self.toggle_picker(false, window, cx);
-                return true;
-            }
-            if self.typed_on_banner(event, window, cx) {
-                return true;
-            }
-        }
-
-        // Approval card takes Enter (once settled, non-repeat, non-IME) and Escape first.
-        if self.asking.is_some() {
-            if key == "escape" && !composing {
-                self.decide_approval(false, cx);
-                return true;
-            }
-            if key == "enter" && !mods.shift && !mods.control && !mods.alt && !mods.platform {
-                if composing {
-                    return false;
+        if plain && !self.embedded {
+            if key == "f2" {
+                if let Some(id) = self.row_chord_target(window, cx) {
+                    self.start_rename(id, window, cx);
                 }
-                if !event.is_held && self.approval_settled() {
-                    self.decide_approval(true, cx);
+                return true;
+            }
+            if matches!(key, "menu" | "contextmenu") {
+                if let Some(id) = self.row_chord_target(window, cx) {
+                    self.open_row_menu(id, None, None, true, window, cx);
                 }
                 return true;
             }
         }
 
-        // Sidebar filter keyboard navigation (Up/Down/Enter/Escape).
-        if self.sidebar_open
-            && !composing
-            && self.sidebar_filter.read(cx).focus_handle(cx).is_focused(window)
-        {
+        // IME composition belongs to the active field (R-B33).
+        if self.ime_composing(window, cx) {
+            return false;
+        }
+
+        // Step 2: The focused owner handles its own keys, and only while it has focus.
+        if self.picker_focused(window, cx) {
+            let was_open = self.picker.is_some();
+            let taken = self.picker_key(event, window, cx).unwrap_or(false);
+            if was_open && self.picker.is_none() {
+                self.picker_focus_sub = None;
+                let back = self.picker_return_focus.take();
+                self.restore_focus(back, window, cx);
+            }
+            return taken;
+        }
+        if self.row_menu_focused(window, cx) {
+            return self.row_menu_key(event, window, cx);
+        }
+        if self.rename_focused(window, cx) {
+            return self.rename_key(event, window, cx);
+        }
+        if self.editor_focused(window, cx) {
+            return self.editor_key(event, window, cx);
+        }
+        if self.sidebar_filter_focused(window, cx) {
             match key {
-                "down" | "arrowdown" => {
-                    let count = self.filtered_conversations().len();
-                    if count > 0 {
-                        let next = match self.sidebar_selected {
-                            Some(i) => (i + 1).min(count - 1),
+                "down" | "arrowdown" if plain => {
+                    let ids: Vec<String> = self
+                        .filtered_conversations()
+                        .into_iter()
+                        .map(|c| c.id.clone())
+                        .collect();
+                    if !ids.is_empty() {
+                        let next = match self
+                            .sidebar_selected
+                            .as_deref()
+                            .and_then(|sel| ids.iter().position(|id| id == sel))
+                        {
+                            Some(i) => (i + 1).min(ids.len() - 1),
                             None => 0,
                         };
-                        self.sidebar_selected = Some(next);
+                        let id = ids[next].clone();
+                        self.sidebar_selected = Some(id.clone());
+                        if let Some(idx) = self.rail_list_index(&id) {
+                            self.sidebar_scroll.scroll_to_item(idx);
+                        }
                         cx.notify();
                     }
                     return true;
                 }
-                "up" | "arrowup" => {
-                    let count = self.filtered_conversations().len();
-                    if count > 0 {
-                        let next = match self.sidebar_selected {
+                "up" | "arrowup" if plain => {
+                    let ids: Vec<String> = self
+                        .filtered_conversations()
+                        .into_iter()
+                        .map(|c| c.id.clone())
+                        .collect();
+                    if !ids.is_empty() {
+                        let next = match self
+                            .sidebar_selected
+                            .as_deref()
+                            .and_then(|sel| ids.iter().position(|id| id == sel))
+                        {
                             Some(i) => i.saturating_sub(1),
-                            None => count - 1,
+                            None => ids.len() - 1,
                         };
-                        self.sidebar_selected = Some(next);
+                        let id = ids[next].clone();
+                        self.sidebar_selected = Some(id.clone());
+                        if let Some(idx) = self.rail_list_index(&id) {
+                            self.sidebar_scroll.scroll_to_item(idx);
+                        }
                         cx.notify();
                     }
                     return true;
                 }
-                "enter" if mods.control && !mods.shift && !mods.alt => {
+                "enter" if mods.control && !mods.shift && !mods.alt && !mods.platform => {
                     let target_id = {
                         let filtered = self.filtered_conversations();
                         self.sidebar_selected
-                            .and_then(|idx| filtered.get(idx).map(|c| c.id.clone()))
+                            .as_ref()
+                            .filter(|sel| filtered.iter().any(|c| &c.id == *sel))
+                            .cloned()
                     };
                     if let Some(id) = target_id {
                         self.fix_row(id, cx);
                         return true;
                     }
                 }
-                "enter" if !mods.shift && !mods.control && !mods.alt => {
+                "enter" if plain => {
                     let target_id = {
                         let filtered = self.filtered_conversations();
-                        let idx = self.sidebar_selected.unwrap_or(0);
-                        filtered.get(idx).map(|c| c.id.clone())
+                        self.sidebar_selected
+                            .as_ref()
+                            .filter(|sel| filtered.iter().any(|c| &c.id == *sel))
+                            .cloned()
+                            .or_else(|| filtered.first().map(|c| c.id.clone()))
                     };
                     if let Some(id) = target_id {
                         self.sidebar_selected = None;
@@ -2830,7 +3167,7 @@ impl AskView {
                         return true;
                     }
                 }
-                "escape" => {
+                "escape" if plain => {
                     if !self.sidebar_query.is_empty() {
                         self.sidebar_query.clear();
                         self.sidebar_selected = None;
@@ -2846,10 +3183,32 @@ impl AskView {
                 }
                 _ => {}
             }
+            return false;
+        }
+        if self.chip_focus.is_focused(window) && plain && matches!(key, "enter" | "space") {
+            self.toggle_picker_remembering_focus(false, window, cx);
+            return true;
+        }
+        if self.typed_on_banner(event, window, cx) {
+            return true;
         }
 
-        // Escape stops streaming or cancels armed delete.
-        if key == "escape" && !composing {
+        // Step 3: With focus in the composer or nowhere (no open owner focused):
+        // approval card's Enter and Escape first, then composer.
+        if self.asking.is_some() {
+            if key == "escape" && plain {
+                self.decide_approval(false, cx);
+                return true;
+            }
+            if key == "enter" && plain {
+                if !event.is_held && self.approval_settled() {
+                    self.decide_approval(true, cx);
+                }
+                return true;
+            }
+        }
+
+        if key == "escape" && plain {
             if self.stop() {
                 return true;
             }
@@ -2859,18 +3218,13 @@ impl AskView {
             }
         }
 
-        // Enter (without Shift) or Ctrl+Enter sends composer message when composer is focused;
-        // Up in an empty composer opens the in-place editor on your last message.
-        if !composing && self.composer.read(cx).focus_handle(cx).is_focused(window) {
+        if self.composer.read(cx).focus_handle(cx).is_focused(window) {
             if key == "enter" && !mods.shift && !mods.alt {
                 self.send_composer(window, cx);
                 return true;
             }
             if matches!(key, "up" | "arrowup")
-                && !mods.shift
-                && !mods.control
-                && !mods.alt
-                && !mods.platform
+                && plain
                 && !self.streaming
                 && !self.in_flight_turn
                 && self.composer.read(cx).value().is_empty()
@@ -3284,7 +3638,7 @@ impl AskView {
             cx.listener(|view, _: &MouseDownEvent, window, cx| {
                 guard("ask who picker", || {
                     cx.stop_propagation();
-                    view.toggle_picker(true, window, cx);
+                    view.toggle_picker_remembering_focus(true, window, cx);
                 })
             }),
         )
@@ -3304,18 +3658,8 @@ impl AskView {
         let fresh_hovered = self.is_hovered("ask-new-chat");
 
         let mut list_items: Vec<AnyElement> = Vec::new();
-        for (day, rows) in self.rail_groups() {
-            list_items.push(
-                div()
-                    .mt(px(8.0))
-                    .mb(px(2.0))
-                    .ml(px(12.0))
-                    .text_size(px(MICRO_TEXT))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.text_muted)
-                    .child(day.label().to_uppercase())
-                    .into_any_element(),
-            );
+        for (label, rows) in self.rail_groups() {
+            list_items.push(rail_group_head(label, &t));
             for (at, row) in rows {
                 list_items.push(self.render_rail_row(at, row, &colours, window, cx));
             }
@@ -3434,6 +3778,7 @@ impl AskView {
             .child(
                 div()
                     .id("ask-sidebar-list")
+                    .debug_selector(|| "ask-sidebar-list".to_string())
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -3523,13 +3868,21 @@ impl AskView {
         let t = self.tokens;
         let row_key = SharedString::from(format!("ask-conv-{}", row.id));
         let bin_key = SharedString::from(format!("ask-del-{}", row.id));
-        let hovered = self.is_hovered(&row_key) || self.is_hovered(&bin_key);
-        let walked = self.sidebar_selected == Some(at);
+        let more_key = SharedString::from(format!("ask-more-{}", row.id));
+        let hovered =
+            self.is_hovered(&row_key) || self.is_hovered(&bin_key) || self.is_hovered(&more_key);
+        let walked = self.sidebar_selected.as_deref() == Some(row.id.as_str());
         let armed = self.armed_delete.as_deref() == Some(row.id.as_str());
         let bin_hovered = self.is_hovered(&bin_key);
         let open = self.shown_chat.as_deref() == Some(row.id.as_str());
         let id = row.id.clone();
+        let right_id = row.id.clone();
         let bin_id = row.id.clone();
+        let title_id = row.id.clone();
+        let renaming = self
+            .rename
+            .as_ref()
+            .filter(|ren| ren.conversation == row.id);
         let bin_ink = if armed || bin_hovered {
             colours.danger_text
         } else {
@@ -3637,6 +3990,7 @@ impl AskView {
         div()
             .id(row_key.clone())
             .debug_selector(move || selector.clone())
+            .relative()
             .w_full()
             .h(px(RAIL_ROW_TWO))
             .flex_none()
@@ -3658,6 +4012,23 @@ impl AskView {
                     view.set_hovered(row_key.clone(), *over, cx);
                 })
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    guard("ask conv context menu", || {
+                        cx.stop_propagation();
+                        view.open_row_menu(
+                            right_id.clone(),
+                            None,
+                            Some(event.position),
+                            false,
+                            window,
+                            cx,
+                        );
+                    })
+                }),
+            )
+            .child(noted_row(self.row_bounds.clone(), row.id.clone()))
             .child(
                 div()
                     .flex_1()
@@ -3691,8 +4062,13 @@ impl AskView {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(
+                                    .child(if let Some(rename) = renaming {
+                                        self.render_rename_field(rename, cx)
+                                    } else {
                                         div()
+                                            .debug_selector(move || {
+                                                format!("ask-conv-title-{title_id}")
+                                            })
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
@@ -3702,15 +4078,18 @@ impl AskView {
                                             } else {
                                                 t.text_secondary
                                             })
-                                            .child(row.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(px(MICRO_TEXT))
-                                            .text_color(t.text_muted)
-                                            .child(row.replies.to_string()),
-                                    ),
+                                            .child(row.title.clone())
+                                            .into_any_element()
+                                    })
+                                    .when(renaming.is_none(), |title_row| {
+                                        title_row.child(self.render_more_slot(
+                                            &row.id,
+                                            &row.title,
+                                            row.replies,
+                                            hovered,
+                                            cx,
+                                        ))
+                                    }),
                             )
                             .children(second),
                     ),
@@ -4847,6 +5226,17 @@ impl AskView {
         .detach();
     }
 
+    /// Inner width of the composer's bottom row, derived from viewport width (R-B32).
+    fn composer_row_width(&self, window: &Window) -> f32 {
+        let viewport = f32::from(window.viewport_size().width);
+        let column = if self.sidebar_open {
+            (viewport - SIDEBAR_WIDTH).max(0.0)
+        } else {
+            viewport
+        };
+        (column - DOCK_SIDE * 2.0).min(READING_MAX_WIDTH) - 16.0
+    }
+
     /// Sill's composer: one raised card holding what is carried, the words, and a row of the
     /// paperclip, who answers, what it has cost, the key that sends and the round button that
     /// sends or stops. The card is the window's one glazed object, lit only while the window is
@@ -4856,6 +5246,11 @@ impl AskView {
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = self.tokens;
         let glass = theme::colours_of(&self.look).glaze;
+        let row_w = self.composer_row_width(window);
+        let show_tally = row_w >= COMPOSER_HIDE_TALLY_W;
+        let tally_money_only = row_w < COMPOSER_MONEY_ONLY_W;
+        let show_keycap = row_w >= COMPOSER_HIDE_KEYCAP_W;
+        let show_keycap_word = row_w >= COMPOSER_DROP_SENDS_W;
         let focused = self.asking.is_none()
             && self.composer.read(cx).focus_handle(cx).is_focused(window);
         let has_text = !self.composer.read(cx).value().trim().is_empty();
@@ -4940,9 +5335,16 @@ impl AskView {
                             .pb(px(8.0))
                             .child(self.render_attach_button(cx))
                             .child(self.render_whom(window, cx))
-                            .child(div().flex_1())
-                            .when_some(self.render_tally(window, cx), |row, tally| row.child(tally))
-                            .child(self.render_send_key())
+                            .child(div().flex_1().min_w_0())
+                            .when_some(
+                                show_tally
+                                    .then(|| self.render_tally(window, tally_money_only, cx))
+                                    .flatten(),
+                                |row, tally| row.child(tally),
+                            )
+                            .when(show_keycap, |row| {
+                                row.child(self.render_send_key(show_keycap_word))
+                            })
                             .child(if self.streaming {
                                 self.render_stop_button(cx)
                             } else {
@@ -5085,7 +5487,7 @@ impl AskView {
                 guard("ask whom picker", || {
                     cx.stop_propagation();
                     view.hide_tip(cx);
-                    view.toggle_picker(false, window, cx);
+                    view.toggle_picker_remembering_focus(false, window, cx);
                 })
             }),
         )
@@ -5095,8 +5497,24 @@ impl AskView {
     /// What the conversation has cost, at the far end of the row from the paperclip: the money
     /// first, the tokens quieter after it; its dot breathes while an answer is arriving. Resting
     /// on it, or reaching it with the keyboard, shows the whole account on the tooltip glass.
-    fn render_tally(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let parts = self.tally();
+    fn render_tally(
+        &self,
+        window: &Window,
+        money_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let parts = if money_only {
+            if self.spent.answers == 0 && self.spent.input == 0 && self.spent.output == 0 {
+                return None;
+            }
+            let money = words::spent_on(&self.spent, self.answering_plan()).short;
+            if money.is_empty() {
+                return None;
+            }
+            vec![money]
+        } else {
+            self.tally()
+        };
         if parts.is_empty() {
             return None;
         }
@@ -5140,7 +5558,12 @@ impl AskView {
         for (at, part) in parts.into_iter().enumerate() {
             if at > 0 {
                 pill = pill.child(div().opacity(0.5).child("·"));
-                pill = pill.child(div().text_color(t.text_muted).child(part));
+                pill = pill.child(
+                    div()
+                        .debug_selector(|| "ask-tally-detail".to_string())
+                        .text_color(t.text_muted)
+                        .child(part),
+                );
             } else {
                 pill = pill.child(part);
             }
@@ -5149,7 +5572,7 @@ impl AskView {
     }
 
     /// The key that does the obvious thing now, in a keycap: Enter sends, or Esc stops.
-    fn render_send_key(&self) -> AnyElement {
+    fn render_send_key(&self, show_word: bool) -> AnyElement {
         let t = self.tokens;
         let (key, does) = if self.streaming {
             ("Esc", "stops")
@@ -5157,6 +5580,7 @@ impl AskView {
             ("Enter", "sends")
         };
         div()
+            .debug_selector(|| "ask-send-key".to_string())
             .flex()
             .flex_none()
             .items_center()
@@ -5164,7 +5588,13 @@ impl AskView {
             .text_size(px(LABEL_TEXT))
             .text_color(t.text_muted)
             .child(self.quiet_keys(&[key]))
-            .child(does)
+            .when(show_word, |row| {
+                row.child(
+                    div()
+                        .debug_selector(|| "ask-send-key-word".to_string())
+                        .child(does),
+                )
+            })
             .into_any_element()
     }
 
@@ -5331,6 +5761,11 @@ impl AskView {
     fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         guard("ask render", || {
             self.materialize_reopen_editor(window, cx);
+            self.prune_stale_row_overlays();
+            if self.picker.is_none() {
+                self.picker_focus_sub = None;
+                self.picker_return_focus = None;
+            }
             if self
                 .editor
                 .as_ref()
@@ -5671,6 +6106,7 @@ impl AskView {
                 return self.embedded_layout(transcript_items, docked_items);
             };
             let picker = self.render_picker(window, cx);
+            let row_menu = self.render_row_menu(window, cx);
             div()
                 .relative()
                 .size_full()
@@ -5752,6 +6188,7 @@ impl AskView {
                 )
                 .child(titlebar)
                 .children(picker)
+                .children(row_menu)
                 .into_any_element()
         })
     }
