@@ -70,6 +70,8 @@ fn who(standing: Standing) -> Who {
         plan: PlanChoice::Unknown,
         place: String::new(),
         local: false,
+        effort: String::new(),
+        band: None,
     }
 }
 
@@ -117,6 +119,7 @@ fn choices(offers: Vec<ModelOffer>) -> Choices {
         }],
         footer: words::footer_this_chat(),
         empty: None,
+        effort: None,
     }
 }
 

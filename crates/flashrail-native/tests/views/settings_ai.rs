@@ -50,6 +50,7 @@ fn provider(id: &str, model: &str) -> Provider {
         base_url: "https://api.example.com/v1".to_string(),
         api_key: key_of("", 'k', 40),
         model: model.to_string(),
+        effort: None,
     }
 }
 
@@ -83,6 +84,7 @@ fn card(id: &str, service: Service, offers: Vec<ModelOffer>, plan: Option<Plan>)
         default_model: None,
         notice: None,
         offers,
+        effort: None,
     }
 }
 

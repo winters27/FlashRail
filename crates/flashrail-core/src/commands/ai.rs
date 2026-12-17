@@ -1,9 +1,10 @@
 //! What the window can ask of the AI side.
 
+use crate::ai::catalog::effort::{self, Effort};
 use crate::ai::catalog::health::{self, HealthInputs};
 use crate::ai::catalog::{
-    keys, plans, recognize, words, Choices, KeyCard, KeyCheck, PlanChoice, Service, ServiceSpend, Spending, Standing,
-    Surface,
+    keys, plans, recognize, words, Choices, KeyCard, KeyCheck, KeyFacts, PlanChoice, Service, ServiceSpend, Spending,
+    Standing, Surface,
 };
 use crate::ai::chat::{Answerer, Spent, Summary, Turn};
 use crate::ai::openai::Attached;
@@ -80,6 +81,8 @@ pub struct Ready {
     pub why_not: String,
     /// How the default for new chats stands; `NoKey` when nothing is set up.
     pub standing: Option<Standing>,
+    /// The word for the level new chats send, "" when the model has no known levels.
+    pub effort: String,
 }
 
 /// The rate a provider is billed at, when it is billed by the token.
@@ -132,6 +135,8 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
     let facts = core.keys.all();
     let standing = standing_in(&settings, &facts, None);
     let model = model_shown(&settings, &facts, &chosen);
+    let levels = effort::levels_here(&chosen, &chosen.model, facts.get(&chosen.id));
+    let effort = effort::shown(levels.as_ref(), chosen.effort).map(words::effort_word).unwrap_or_default();
 
     // A provider missing the one thing it needs is not ready, and saying which
     // thing beats a request that fails with somebody else's error message.
@@ -145,6 +150,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
             price: None,
             why_not: missing,
             standing: Some(standing),
+            effort,
         });
     }
 
@@ -158,6 +164,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
             price: None,
             why_not: standing.sentence.clone(),
             standing: Some(standing),
+            effort,
         });
     }
 
@@ -170,6 +177,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
         price: price_of(&chosen),
         why_not: String::new(),
         standing: Some(standing),
+        effort,
     })
 }
 
@@ -211,11 +219,6 @@ fn model_shown(
         offers: None,
     })
     .unwrap_or(short)
-}
-
-async fn standing_for(core: &'static Core, answerer: Option<&Answerer>) -> Standing {
-    let settings = core.prefs.inner.lock().await.ai.clone();
-    standing_in(&settings, &core.keys.all(), answerer)
 }
 
 /// The conversation so far, for a window that has just opened.
@@ -271,8 +274,10 @@ pub async fn ai_ask(
     if let Some(screened) = recognize::screen(&question) {
         return Err(screened.words);
     }
-    let chosen = default_answerer(core).await?;
-    let standing = standing_for(core, None).await;
+    let settings = core.prefs.inner.lock().await.ai.clone();
+    let facts = core.keys.all();
+    let (answering, effort) = turn_setup(chosen(&settings).as_ref(), &settings.providers, &facts, None)?;
+    let standing = standing_in(&settings, &facts, None);
     if standing.blocks_send {
         return Err(standing.sentence);
     }
@@ -291,10 +296,10 @@ pub async fn ai_ask(
     };
 
     core.chat.begin(&naming, crate::state::now_seconds());
-    core.chat.set_open_answerer(Answerer { provider: chosen.id.clone(), model: chosen.model.clone() });
+    core.chat.set_open_answerer(Answerer { provider: answering.id.clone(), model: answering.model.clone(), effort });
     core.chat.save(core);
 
-    let answer = crate::ai::chat::ask(core, &chosen, &question, attachments).await;
+    let answer = crate::ai::chat::ask(core, &answering, effort, &question, attachments).await;
     core.chat.save(core);
     answer
 }
@@ -309,19 +314,145 @@ pub async fn ai_follow_up(
         return Err(screened.words);
     }
     let recorded = core.chat.answerer_of_open();
-    let chosen = open_answerer(core).await?;
-    let standing = standing_for(core, recorded.as_ref()).await;
+    let settings = core.prefs.inner.lock().await.ai.clone();
+    let facts = core.keys.all();
+    let (answering, effort) = turn_setup(chosen(&settings).as_ref(), &settings.providers, &facts, recorded.as_ref())?;
+    let standing = standing_in(&settings, &facts, recorded.as_ref());
     if standing.blocks_send {
         return Err(standing.sentence);
     }
 
     let answer =
-        crate::ai::chat::ask(core, &chosen, &question, attachments.unwrap_or_default()).await;
+        crate::ai::chat::ask(core, &answering, effort, &question, attachments.unwrap_or_default()).await;
     if answer.is_ok() && recorded.is_none() && core.chat.answerer_of_open().is_none() {
-        core.chat.set_open_answerer(Answerer { provider: chosen.id.clone(), model: chosen.model.clone() });
+        core.chat.set_open_answerer(Answerer { provider: answering.id.clone(), model: answering.model.clone(), effort });
     }
     core.chat.save(core);
     answer
+}
+
+/// Who answers a turn and the level it sends (R-B21): the recorded answerer's provider with its
+/// model and effort, else the default's; the level only when that model offers it.
+pub fn turn_setup(
+    default: Option<&Provider>,
+    providers: &[Provider],
+    facts: &std::collections::BTreeMap<String, KeyFacts>,
+    answerer: Option<&Answerer>,
+) -> Result<(Provider, Option<Effort>), String> {
+    let (provider, picked) = match answerer {
+        Some(answerer) => {
+            let Some(held) = providers.iter().find(|held| held.id == answerer.provider) else {
+                return Err(health::standing(&HealthInputs {
+                    answerer: Some(answerer),
+                    default,
+                    providers,
+                    facts,
+                    today: crate::dates::today(),
+                    now: crate::state::now_seconds(),
+                    scoped_to_default: false,
+                    offers: None,
+                })
+                .sentence);
+            };
+            let mut provider = held.clone();
+            if !answerer.model.trim().is_empty() {
+                provider.model = answerer.model.clone();
+            }
+            (provider, answerer.effort)
+        }
+        None => {
+            let default = default
+                .cloned()
+                .ok_or_else(|| "Nothing is set up to answer. Choose a provider in Settings.".to_string())?;
+            let picked = default.effort;
+            (default, picked)
+        }
+    };
+    if let Some(missing) = what_is_missing(&provider) {
+        return Err(missing);
+    }
+    let levels = effort::levels_here(&provider, &provider.model, facts.get(&provider.id));
+    let sent = effort::sent(levels.as_ref(), picked);
+    Ok((provider, sent))
+}
+
+/// Chooses how long a model thinks (D-B5): from a conversation with answers, that conversation's;
+/// otherwise the default's for new chats, and that conversation's too when it has an answerer.
+/// A level the model does not offer is refused. Never refused during a turn: it applies from the next.
+pub async fn ai_set_effort(
+    core: &'static Core,
+    conversation: Option<String>,
+    effort: Option<Effort>,
+) -> Result<Vec<Summary>, String> {
+    let settings = core.prefs.inner.lock().await.ai.clone();
+    let facts = core.keys.all();
+    let default = chosen(&settings);
+    let offered = |provider: Option<&Provider>, model: &str| {
+        effort.is_none_or(|level| {
+            provider
+                .and_then(|provider| effort::levels_here(provider, model, facts.get(&provider.id)))
+                .is_some_and(|levels| levels.offered.contains(&level))
+        })
+    };
+
+    match conversation.as_deref().filter(|id| core.chat.has_answers(id)) {
+        Some(id) => {
+            let answerer = match core.chat.answerer_of(id) {
+                Some(answerer) => answerer,
+                None => {
+                    let default = default.as_ref().ok_or_else(words::effort_not_offered)?;
+                    Answerer { provider: default.id.clone(), model: default.model.clone(), effort: None }
+                }
+            };
+            let provider = settings.providers.iter().find(|held| held.id == answerer.provider);
+            let model = if answerer.model.trim().is_empty() {
+                provider.map(|provider| provider.model.clone()).unwrap_or_default()
+            } else {
+                answerer.model.clone()
+            };
+            if !offered(provider, &model) {
+                return Err(words::effort_not_offered());
+            }
+            if !core.chat.set_answerer(id, Answerer { effort, ..answerer }, false) {
+                return Err("That conversation is no longer here.".to_string());
+            }
+            core.chat.save(core);
+        }
+        None => {
+            let default = default.ok_or_else(words::effort_not_offered)?;
+            if !offered(Some(&default), &default.model) {
+                return Err(words::effort_not_offered());
+            }
+            crate::commands::settings::change_preferences(core, |prefs| {
+                if let Some(held) = prefs.ai.providers.iter_mut().find(|held| held.id == default.id) {
+                    held.effort = effort;
+                }
+            })
+            .await?;
+            if let Some(id) = conversation.as_deref() {
+                if let Some(answerer) = core.chat.answerer_of(id) {
+                    core.chat.set_answerer(id, Answerer { effort, ..answerer }, false);
+                    core.chat.save(core);
+                }
+            }
+        }
+    }
+    Ok(summaries_with_who(core).await)
+}
+
+/// The most characters standing instructions keep.
+pub const INSTRUCTIONS_MOST: usize = 2_000;
+
+/// Stores what every answer should keep in mind, refused with the screen's words when it holds a
+/// key (R-B34) and cut at 2,000 characters; answers with what was stored.
+pub async fn ai_set_instructions(core: &'static Core, text: String) -> Result<String, String> {
+    if let Some(screened) = recognize::screen(&text) {
+        return Err(screened.words);
+    }
+    let kept: String = text.chars().take(INSTRUCTIONS_MOST).collect();
+    let stored = kept.clone();
+    crate::commands::settings::change_preferences(core, move |prefs| prefs.ai.instructions = stored).await?;
+    Ok(kept)
 }
 
 /// How big anything handed over may be.
@@ -578,41 +709,6 @@ pub fn ai_resume(core: &'static Core, id: String) -> Result<Vec<Turn>, String> {
     Ok(chat.transcript())
 }
 
-/// The chosen provider, or why there is not one.
-///
-/// The same two checks in front of both ways of asking. Written once, because
-/// the failure it guards against is a request going out shaped for a provider
-/// that has no address.
-async fn default_answerer(core: &'static Core) -> Result<Provider, String> {
-    let settings = core.prefs.inner.lock().await.ai.clone();
-
-    let chosen = chosen(&settings)
-        .ok_or_else(|| "Nothing is set up to answer. Choose a provider in Settings.".to_string())?;
-
-    match what_is_missing(&chosen) {
-        Some(missing) => Err(missing),
-        None => Ok(chosen),
-    }
-}
-
-async fn open_answerer(core: &'static Core) -> Result<Provider, String> {
-    let Some(answerer) = core.chat.answerer_of_open() else {
-        return default_answerer(core).await;
-    };
-    let settings = core.prefs.inner.lock().await.ai.clone();
-    let Some(held) = settings.providers.iter().find(|held| held.id == answerer.provider) else {
-        return Err(standing_in(&settings, &core.keys.all(), Some(&answerer)).sentence);
-    };
-    let mut provider = held.clone();
-    if !answerer.model.trim().is_empty() {
-        provider.model = answerer.model.clone();
-    }
-    match what_is_missing(&provider) {
-        Some(missing) => Err(missing),
-        None => Ok(provider),
-    }
-}
-
 /// Checks a pasted key and saves it when its service accepts it.
 pub async fn ai_add_key(core: &'static Core, text: String, service: Option<Service>, replace: bool) -> KeyCheck {
     keys::add_key(core, text, service, replace).await
@@ -727,14 +823,24 @@ async fn switch_answerer(
             return Err(words::wait_to_switch());
         }
         let settings = core.prefs.inner.lock().await.ai.clone();
-        let current = core
-            .chat
-            .answerer_of(id)
-            .map(|answerer| answerer.provider)
+        let recorded = core.chat.answerer_of(id);
+        let current = recorded
+            .as_ref()
+            .map(|answerer| answerer.provider.clone())
             .or_else(|| chosen(&settings).map(|default| default.id));
         let clear_session = current.as_deref() != Some(provider_id.as_str());
         let answered = core.chat.has_answers(id);
-        let answerer = Answerer { provider: provider_id.clone(), model: model.clone() };
+        let old = match &recorded {
+            Some(answerer) => answerer.effort,
+            None => chosen(&settings).and_then(|default| default.effort),
+        };
+        let facts = core.keys.all();
+        let levels = settings
+            .providers
+            .iter()
+            .find(|held| held.id == provider_id)
+            .and_then(|held| effort::levels_here(held, &model, facts.get(&held.id)));
+        let answerer = Answerer { provider: provider_id.clone(), model: model.clone(), effort: effort::carry(old, levels.as_ref()) };
         if !core.chat.set_answerer(id, answerer, clear_session) {
             return Err("That conversation is no longer here.".to_string());
         }

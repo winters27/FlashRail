@@ -34,6 +34,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use super::catalog::effort::Effort;
 use super::openai::{Attached, Message, Part, Usage};
 use super::provider::{Provider, Wire};
 
@@ -43,6 +44,9 @@ use super::provider::{Provider, Wire};
 pub struct Answerer {
     pub provider: String,
     pub model: String,
+    /// How long this conversation asks its model to think; `None` sends nothing, the model's usual.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::catalog::effort::lenient")]
+    pub effort: Option<super::catalog::effort::Effort>,
 }
 
 /// One tool being used, as the window draws it.
@@ -355,6 +359,22 @@ impl Telling {
                 }
             }
         }
+    }
+
+    /// Records thinking a service did without streaming it: an empty thinking part of `ms`, before
+    /// the words of the request now being answered.
+    pub fn thought_silently(&mut self, ms: u64) {
+        let after_steps = self
+            .parts
+            .iter()
+            .rposition(|part| matches!(part, Part::Step { .. }))
+            .map_or(0, |at| at + 1);
+        let at = self.parts[after_steps..]
+            .iter()
+            .position(|part| matches!(part, Part::Text { .. }))
+            .map_or(self.parts.len(), |at| after_steps + at);
+        self.parts.insert(at, Part::Thinking { text: String::new(), ms: Some(ms) });
+        self.bound();
     }
 
     /// Stamps the thinking part being written with how long it took.
@@ -1092,6 +1112,23 @@ impl Chat {
         true
     }
 
+    fn clear_effort(&self, id: &str, provider: &str, level: super::catalog::effort::Effort) -> bool {
+        let Ok(mut held) = self.held.lock() else {
+            return false;
+        };
+        match held.find(id).and_then(|found| found.answerer.as_mut()) {
+            Some(answerer) if answerer.provider == provider && answerer.effort == Some(level) => {
+                answerer.effort = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn open_id(&self) -> Option<String> {
+        self.held.lock().ok()?.open.as_ref().map(|open| open.id.clone())
+    }
+
     /// Who answers the open conversation, when one is recorded.
     pub fn answerer_of_open(&self) -> Option<Answerer> {
         self.held.lock().ok()?.open.as_ref()?.answerer.clone()
@@ -1311,6 +1348,36 @@ impl crate::bus::Event for AiFailed {
     type Payload = String;
 }
 
+/// How long a model thought before its first words, for a service that streamed no thinking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Thought {
+    pub ms: u64,
+}
+
+/// A model thought without saying so; drawn as a closed "Thought for" line.
+pub struct AiThought;
+
+impl crate::bus::Event for AiThought {
+    const NAME: &'static str = "flashrail://ai-thought";
+    type Payload = Thought;
+}
+
+/// A sentence about the turn that belongs under its answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Noted {
+    pub words: String,
+}
+
+/// Something worth saying under the answer, such as a level the model would not take.
+pub struct AiNoted;
+
+impl crate::bus::Event for AiNoted {
+    const NAME: &'static str = "flashrail://ai-noted";
+    type Payload = Noted;
+}
+
 /// Asks the next thing, and streams the answer to the window.
 ///
 /// The question is remembered before the request rather than after, so a
@@ -1319,10 +1386,11 @@ impl crate::bus::Event for AiFailed {
 pub async fn ask(
     core: &'static crate::core::Core,
     provider: &Provider,
+    effort: Option<Effort>,
     question: &str,
     attachments: Vec<Attached>,
 ) -> Result<String, String> {
-    ask_finding_cli(core, &super::claude_code::locate, provider, question, attachments).await
+    ask_finding_cli(core, &super::claude_code::locate, provider, effort, question, attachments).await
 }
 
 /// [`ask`], with where Claude Code is found handed in, so a case can name a stand-in.
@@ -1330,6 +1398,7 @@ pub async fn ask_finding_cli(
     core: &'static crate::core::Core,
     locate: &(dyn Fn() -> Option<std::path::PathBuf> + Sync),
     provider: &Provider,
+    effort: Option<Effort>,
     question: &str,
     attachments: Vec<Attached>,
 ) -> Result<String, String> {
@@ -1349,10 +1418,11 @@ pub async fn ask_finding_cli(
     );
 
     let began = Instant::now();
+    let turn = TurnOf { conversation: chat.open_id(), effort };
 
     let answer = match provider.wire {
         Wire::ClaudeCode => through_the_cli(core, locate, provider, question).await,
-        Wire::OpenAi => over_http(core, provider, &chat.context()).await,
+        Wire::OpenAi => over_http(core, provider, &chat.context(), turn).await,
         // Anthropic's own format is not written yet. Saying so is better than
         // sending it a request shaped for somebody else and reporting whatever
         // it says about that.
@@ -1435,16 +1505,19 @@ async fn over_http(
     core: &'static crate::core::Core,
     provider: &Provider,
     messages: &[Message],
+    turn: TurnOf,
 ) -> Result<Answer, String> {
-    use super::openai::Piece;
-
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|err| format!("could not prepare the request: {err}"))?;
 
     let tools = super::tools::as_request();
+    let instructions = core.prefs.inner.lock().await.ai.instructions.clone();
     let mut conversation = messages.to_vec();
+    if !instructions.is_empty() {
+        conversation.insert(0, Message::system(super::catalog::words::instructions_message(&instructions)));
+    }
     let mut telling = Telling::default();
     let mut finished = Finished::default();
 
@@ -1453,9 +1526,16 @@ async fn over_http(
     let since = core.halt.mark();
     let give_up = || core.halt.stopped(since);
 
-    let heard = |telling: &mut Telling, piece: Piece| match piece {
-        Piece::Text(text) => tell(core, telling, Told::Text(text)),
-        Piece::Thinking(thought) => tell(core, telling, Told::Thinking(thought)),
+    let mut sending = Sending {
+        core,
+        client: &client,
+        provider,
+        service: super::catalog::Service::of(provider),
+        give_up: &give_up,
+        conversation: turn.conversation,
+        levels: super::catalog::effort::levels_here(provider, &provider.model, core.keys.get(&provider.id).as_ref()),
+        effort: turn.effort,
+        accepted_with_effort: false,
     };
 
     // The cost of a turn is the cost of every request in it.
@@ -1516,17 +1596,7 @@ async fn over_http(
     };
 
     for step in 0..MOST_STEPS {
-        let said = heard_back(
-            super::openai::ask_heard(
-                &client,
-                provider,
-                &conversation,
-                Some(&tools),
-                &give_up,
-                |piece| heard(&mut telling, piece),
-            )
-            .await,
-        )?;
+        let said = heard_back(sending.ask(&conversation, Some(&tools), &mut telling).await)?;
 
         add_up(&mut finished, &said);
 
@@ -1598,16 +1668,150 @@ async fn over_http(
 
     // One more, with no tools, so a model that kept calling them still ends
     // with words rather than with nothing.
-    let said = heard_back(
-        super::openai::ask_heard(&client, provider, &conversation, None, &give_up, |piece| {
-            heard(&mut telling, piece)
-        })
-        .await,
-    )?;
+    let said = heard_back(sending.ask(&conversation, None, &mut telling).await)?;
 
     add_up(&mut finished, &said);
 
     Ok(done(telling, finished))
+}
+
+struct TurnOf {
+    conversation: Option<String>,
+    effort: Option<Effort>,
+}
+
+const SILENT_THINKING_MS: u64 = 1_000;
+
+struct Sending<'a> {
+    core: &'static crate::core::Core,
+    client: &'a reqwest::Client,
+    provider: &'a Provider,
+    service: super::catalog::Service,
+    give_up: &'a (dyn Fn() -> bool + Sync),
+    conversation: Option<String>,
+    levels: Option<super::catalog::effort::Levels>,
+    effort: Option<Effort>,
+    accepted_with_effort: bool,
+}
+
+impl Sending<'_> {
+    async fn once(
+        &self,
+        messages: &[Message],
+        tools: Option<&serde_json::Value>,
+        effort: Option<Effort>,
+        telling: &mut Telling,
+    ) -> Result<super::openai::Said, super::openai::AskFailure> {
+        use super::openai::Piece;
+        let core = self.core;
+        super::openai::ask_heard(
+            self.client,
+            self.provider,
+            messages,
+            tools,
+            effort.map(|level| (self.service, level)),
+            self.give_up,
+            |piece| match piece {
+                Piece::Text(text) => tell(core, telling, Told::Text(text)),
+                Piece::Thinking(thought) => tell(core, telling, Told::Thinking(thought)),
+            },
+        )
+        .await
+    }
+
+    async fn ask(
+        &mut self,
+        messages: &[Message],
+        tools: Option<&serde_json::Value>,
+        telling: &mut Telling,
+    ) -> Result<super::openai::Said, super::openai::AskFailure> {
+        use super::openai::{AskFailure, First};
+
+        let said = match (self.once(messages, tools, self.effort, telling).await, self.effort) {
+            (Err(AskFailure::Refused(refused)), Some(level)) if refused.status == 400 && !self.accepted_with_effort => {
+                match self.once(messages, tools, None, telling).await {
+                    Ok(said) => {
+                        self.effort = None;
+                        self.level_refused(level).await;
+                        said
+                    }
+                    Err(AskFailure::Refused(again)) if again.status == 400 => return Err(AskFailure::Refused(refused)),
+                    Err(other) => return Err(other),
+                }
+            }
+            (Ok(said), sent) => {
+                self.accepted_with_effort |= sent.is_some();
+                said
+            }
+            (failed, _) => return failed,
+        };
+
+        let shown = self.effort.or(self.levels.as_ref().and_then(|levels| levels.usual));
+        let thought = said.first == First::Text && shown.is_some_and(|level| level != Effort::Off);
+        if let Some(ms) = said.first_after_ms.filter(|ms| thought && *ms >= SILENT_THINKING_MS) {
+            telling.thought_silently(ms);
+            self.core.bus.publish::<AiThought>(Thought { ms });
+        }
+        Ok(said)
+    }
+
+    async fn level_refused(&self, level: Effort) {
+        use super::catalog::{health, model_key, words};
+
+        let core = self.core;
+        let provider_id = self.provider.id.clone();
+        let key = model_key(&self.provider.model);
+        if let Some(id) = self.conversation.as_deref() {
+            core.chat.clear_effort(id, &provider_id, level);
+        }
+
+        let holds = |held: &Provider| held.id == provider_id && held.effort == Some(level) && model_key(&held.model) == key;
+        let stored = core.prefs.inner.lock().await.ai.providers.iter().any(|held| holds(held));
+        let mut default_cleared = false;
+        if stored {
+            let changed = crate::commands::settings::change_preferences(core, |prefs| {
+                let default = super::provider::chosen(&prefs.ai).map(|default| default.id);
+                if let Some(held) = prefs.ai.providers.iter_mut().find(|held| holds(held)) {
+                    held.effort = None;
+                    default_cleared = default.as_deref() == Some(provider_id.as_str());
+                }
+            })
+            .await;
+            if let Err(why) = changed {
+                crate::log::write(&format!("[ai] could not clear an effort level the model refused: {why}"));
+                default_cleared = false;
+            }
+        }
+
+        let facts = core.keys.all();
+        let name = health::model_name_of(&health::HealthInputs {
+            answerer: None,
+            default: Some(self.provider),
+            providers: &[],
+            facts: &facts,
+            today: crate::dates::today(),
+            now: crate::state::now_seconds(),
+            scoped_to_default: true,
+            offers: None,
+        })
+        .unwrap_or_else(|| self.provider.model.clone());
+        let said = match level {
+            Effort::Off if default_cleared => format!("{} {}", words::effort_off_refused(&name), words::new_chats_usual_effort()),
+            Effort::Off => words::effort_off_refused(&name),
+            _ => words::effort_refused(&name, &words::effort_word(level), default_cleared),
+        };
+        core.bus.publish::<AiNoted>(Noted { words: said });
+
+        learn(core, self.provider, |facts, _, _| {
+            let refused = facts.effort_refused.entry(key.clone()).or_default();
+            if refused.contains(&level) {
+                return false;
+            }
+            refused.push(level);
+            refused.sort();
+            true
+        });
+    }
 }
 
 /// What a tool is about to be used on, for the line that says so.

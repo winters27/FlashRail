@@ -19,6 +19,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const FILES = [
   "crates/flashrail-core/src/ai/pricing.rs",
   "crates/flashrail-core/src/ai/catalog/plans.rs",
+  "crates/flashrail-core/src/ai/catalog/effort.rs",
 ];
 const MAX_DAYS = 90;
 const SKIPPED = new Set(["NO_LONGER_SOLD_CHECKED"]);

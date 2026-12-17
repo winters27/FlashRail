@@ -458,6 +458,82 @@ pub fn answering_each(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec
     (port, serving)
 }
 
+/// Answers up to `times` requests on 127.0.0.1, each with what `answer` makes of its index and its
+/// body, written `delay` after the request has been read, and hands back each request's body (R-B7).
+///
+/// Gives up on a request that has not come within [`HOST_WAIT`], as [`serving`] does.
+pub fn recorded(
+    times: usize,
+    delay: std::time::Duration,
+    answer: impl Fn(usize, &str) -> String + Send + 'static,
+) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    listener.set_nonblocking(true).expect("a listener that can give up");
+    let port = listener.local_addr().expect("its port").port();
+    let serving = std::thread::spawn(move || {
+        let mut bodies = Vec::new();
+        for index in 0..times {
+            let deadline = std::time::Instant::now() + HOST_WAIT;
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => return bodies,
+                }
+            };
+            stream.set_nonblocking(false).expect("a blocking stream");
+            let mut seen = Vec::new();
+            let mut buffer = [0u8; 8192];
+            let body = loop {
+                let read = stream.read(&mut buffer).expect("the request reads");
+                seen.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&seen).into_owned();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|line| {
+                            line.strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if seen.len() >= end + 4 + length || read == 0 {
+                        break text[end + 4..].to_string();
+                    }
+                } else if read == 0 {
+                    break String::new();
+                }
+            };
+            let reply = answer(index, &body);
+            bodies.push(body);
+            std::thread::sleep(delay);
+            let _ = stream.write_all(reply.as_bytes());
+        }
+        bodies
+    });
+    (port, serving)
+}
+
+/// A streamed answer of `words`, ending the stream.
+pub fn streamed(words: &str) -> String {
+    let piece = serde_json::json!({ "choices": [{ "delta": { "content": words } }] });
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {piece}\n\ndata: [DONE]\n\n"
+    )
+}
+
+/// A refusal of `status` carrying `body`.
+pub fn refused(status: u16, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} Refused\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 /// Points `service`'s key checks at a server on 127.0.0.1 that answers each request, listing or
 /// chat turn, with the next of `replies`, and hands back each request whole (R22).
 pub fn stand_in(

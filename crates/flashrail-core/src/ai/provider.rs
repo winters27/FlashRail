@@ -64,6 +64,9 @@ pub struct Provider {
     pub api_key: String,
     /// Which model to ask, of the ones this service has.
     pub model: String,
+    /// How long new chats ask this model to think; `None` sends nothing, the model's usual.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::ai::catalog::effort::lenient")]
+    pub effort: Option<crate::ai::catalog::effort::Effort>,
 }
 
 impl Default for Provider {
@@ -75,6 +78,7 @@ impl Default for Provider {
             base_url: String::new(),
             api_key: String::new(),
             model: String::new(),
+            effort: None,
         }
     }
 }
@@ -182,6 +186,7 @@ impl Known {
             base_url: self.base_url.to_string(),
             api_key: String::new(),
             model: self.model.to_string(),
+            effort: None,
         }
     }
 }

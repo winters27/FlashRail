@@ -1,6 +1,7 @@
 //! `commands`: the services of the command modules.
 
 pub mod ai;
+pub mod ai_effort;
 pub mod ai_keys;
 pub mod automation;
 pub mod diagnostics;

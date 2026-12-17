@@ -479,6 +479,7 @@ impl AskBrain for FakeAskBrain {
             price: r.price,
             why_not: r.why_not.clone(),
             standing: r.standing.clone(),
+            effort: r.effort.clone(),
         };
         Box::pin(std::future::ready(Ok(cloned)))
     }

@@ -553,6 +553,9 @@ pub struct Ai {
     nothing.
     */
     pub hello_for_heavy_actions: bool,
+    /// What the person asked every answer to keep in mind, sent first to each OpenAI-shaped request.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
 }
 
 impl Default for Ai {
@@ -562,6 +565,7 @@ impl Default for Ai {
             providers: Vec::new(),
             search: String::new(),
             hello_for_heavy_actions: true,
+            instructions: String::new(),
         }
     }
 }

@@ -87,7 +87,7 @@ fn ask() {
     let temp = crate::support::data_dir();
     let core = core_in(temp.path()).core;
     assert_eq!(
-        block(core, chat::ask(core, &local(1), "   ", Vec::new())),
+        block(core, chat::ask(core, &local(1), None, "   ", Vec::new())),
         Err("there is nothing to ask".to_string())
     );
     assert!(said(core).is_empty());
@@ -96,7 +96,7 @@ fn ask() {
         wire: Wire::Anthropic,
         ..local(1)
     };
-    let refused = block(core, chat::ask(core, &anthropic, "hello", Vec::new())).expect_err("refused");
+    let refused = block(core, chat::ask(core, &anthropic, None, "hello", Vec::new())).expect_err("refused");
     assert!(refused.starts_with("Flashrail cannot speak to that one yet."), "{refused}");
 
     let (tx, rx) = std::sync::mpsc::channel();
@@ -106,7 +106,7 @@ fn ask() {
     });
     let (port, serving) = bonjour();
     assert_eq!(
-        block(core, chat::ask(core, &local(port), "hello", Vec::new())),
+        block(core, chat::ask(core, &local(port), None, "hello", Vec::new())),
         Ok("bonjour".to_string())
     );
     serving.join().expect("served");
@@ -122,13 +122,15 @@ fn over_http() {
     let (port, serving) = bonjour();
 
     assert_eq!(
-        block(core, chat::ask(core, &local(port), "hello", Vec::new())),
+        block(core, chat::ask(core, &local(port), None, "hello", Vec::new())),
         Ok("bonjour".to_string())
     );
     let asked = serving.join().expect("served");
     assert!(asked.starts_with("POST /v1/chat/completions "), "{asked}");
     let body: serde_json::Value =
         serde_json::from_str(&asked[asked.find("\r\n\r\n").expect("a body") + 4..]).expect("JSON");
+    assert_eq!(body["messages"][0]["role"], "user", "no instructions, no system message");
+    assert!(body.get("reasoning_effort").is_none(), "{body}");
     let names: Vec<&str> = body["tools"]
         .as_array()
         .expect("tools are offered")
@@ -178,7 +180,7 @@ fn through_the_cli() {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let temp = crate::support::data_dir();
-    let core = core_in(temp.path()).core;
+    let core = core_keeping_in_mind(&temp, "Answer like a pirate.");
     let provider = Provider {
         id: "claudeCode".to_string(),
         name: "Claude Code".to_string(),
@@ -187,7 +189,7 @@ fn through_the_cli() {
     };
 
     let missing =
-        block(core, chat::ask_finding_cli(core, &|| None, &provider, "hello", Vec::new()))
+        block(core, chat::ask_finding_cli(core, &|| None, &provider, None, "hello", Vec::new()))
             .expect_err("not found");
     assert!(missing.starts_with("Claude Code is not installed"), "{missing}");
 
@@ -207,12 +209,110 @@ fn through_the_cli() {
     let locate = move || Some(found.clone());
 
     assert_eq!(
-        block(core, chat::ask_finding_cli(core, &locate, &provider, "hello", Vec::new())),
+        block(core, chat::ask_finding_cli(core, &locate, &provider, None, "hello", Vec::new())),
         Ok("bonjour".to_string())
     );
     assert_eq!(
         std::fs::read_to_string(&heard).expect("the CLI read its input").trim(),
-        "hello"
+        "hello",
+        "Claude Code is not handed the instructions"
     );
     assert_eq!(said(core).last(), Some(&turn("assistant", "bonjour")));
+}
+
+/// A core whose preferences are the quiet ones, keeping `instructions` in mind.
+fn core_keeping_in_mind(temp: &crate::support::DataDir, instructions: &str) -> &'static Core {
+    let mut prefs: serde_json::Value =
+        serde_json::from_str(crate::support::QUIET_PREFS_JSON).expect("the quiet preferences");
+    prefs["ai"] = serde_json::json!({ "instructions": instructions });
+    std::fs::write(temp.path().join("preferences.json"), prefs.to_string()).expect("the preferences");
+    core_in(temp.path()).core
+}
+
+fn gemini(port: u16, model: &str) -> Provider {
+    Provider {
+        id: "google".to_string(),
+        name: "Google Gemini".to_string(),
+        wire: Wire::OpenAi,
+        base_url: format!("http://127.0.0.1:{port}/v1"),
+        model: model.to_string(),
+        ..Provider::default()
+    }
+}
+
+/// What one answer recorded, and every `AiThought` it published, after its first words came
+/// `delay` after the request.
+fn answered_after(model: &str, delay: std::time::Duration) -> (Vec<flashrail_core::ai::openai::Part>, Vec<u64>) {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let _heard = core.bus.subscribe::<chat::AiThought>(move |thought| {
+        let _ = tx.lock().unwrap().send(thought.ms);
+    });
+    let (port, served) = crate::support::recorded(1, delay, |_, _| crate::support::streamed("bonjour"));
+    assert_eq!(
+        block(core, chat::ask(core, &gemini(port, model), None, "hello", Vec::new())),
+        Ok("bonjour".to_string())
+    );
+    served.join().expect("served");
+    let parts = core.chat.transcript().last().expect("the answer").parts.clone();
+    (parts, rx.try_iter().collect())
+}
+
+/// A model that thinks without streaming it is shown as having thought, timed from the request
+/// to its first words, once that wait reaches a second at a level other than Off.
+#[test]
+fn silent_thinking_is_timed_from_the_request() {
+    use flashrail_core::ai::openai::Part;
+
+    let (parts, thoughts) = answered_after("gemini-3.8-flash", std::time::Duration::from_millis(1_200));
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    match &parts[0] {
+        Part::Thinking { text, ms } => {
+            assert!(text.is_empty(), "{text}");
+            assert!(ms.is_some_and(|ms| ms >= 1_000), "{ms:?}");
+        }
+        other => panic!("the thinking comes first, not {other:?}"),
+    }
+    assert_eq!(parts[1], Part::Text { text: "bonjour".to_string() });
+    assert_eq!(thoughts.len(), 1, "{thoughts:?}");
+    assert!(thoughts[0] >= 1_000, "{thoughts:?}");
+
+    let (parts, thoughts) = answered_after("gemini-3.8-flash", std::time::Duration::from_millis(50));
+    assert_eq!(parts, vec![Part::Text { text: "bonjour".to_string() }], "a quick answer did not think");
+    assert!(thoughts.is_empty(), "{thoughts:?}");
+
+    let (parts, thoughts) = answered_after("gemini-2.5-flash-lite", std::time::Duration::from_millis(1_200));
+    assert_eq!(parts, vec![Part::Text { text: "bonjour".to_string() }], "a model thinking Off did not think");
+    assert!(thoughts.is_empty(), "{thoughts:?}");
+}
+
+/// Standing instructions go first in every request as a system message, and are not stored.
+#[test]
+fn instructions_go_first_and_are_not_kept() {
+    let temp = crate::support::data_dir();
+    let core = core_keeping_in_mind(&temp, "Keep it short.");
+    let (port, served) = crate::support::recorded(2, std::time::Duration::ZERO, |_, _| crate::support::streamed("bonjour"));
+
+    for question in ["hello", "again"] {
+        assert_eq!(
+            block(core, chat::ask(core, &local(port), None, question, Vec::new())),
+            Ok("bonjour".to_string())
+        );
+    }
+    let bodies = served.join().expect("served");
+    for body in &bodies {
+        let body: serde_json::Value = serde_json::from_str(body).expect("JSON");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(
+            messages[0]["content"],
+            "The person you're helping asked you to keep this in mind:\n\nKeep it short."
+        );
+        assert_eq!(messages[1]["content"], "hello");
+        let systems = messages.iter().filter(|message| message["role"] == "system").count();
+        assert_eq!(systems, 1, "the instructions were stored and sent twice: {body}");
+    }
+    assert_eq!(bodies.len(), 2);
 }

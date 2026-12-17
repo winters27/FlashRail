@@ -1,5 +1,6 @@
 //! Every sentence the AI setup shows: keys, verdicts, costs, plans, spending and health.
 
+use super::effort::Effort;
 use super::{Access, FreeScope, Health, KeyButton, Plan, PlanButton, PlanChoice, PlanLine, PlanSource, Service, SpentWords};
 use crate::ai::chat::Spent;
 use crate::ai::pricing::Rate;
@@ -971,9 +972,141 @@ pub fn plan_button(button: PlanButton) -> String {
     .to_string()
 }
 
+/// "Off", "Minimal", "Low", "Medium", "High", "Extra high", "Max".
+pub fn effort_word(effort: Effort) -> String {
+    match effort {
+        Effort::Off => "Off",
+        Effort::Minimal => "Minimal",
+        Effort::Low => "Low",
+        Effort::Medium => "Medium",
+        Effort::High => "High",
+        Effort::ExtraHigh => "Extra high",
+        Effort::Max => "Max",
+    }
+    .to_string()
+}
+
+/// What a level does, in at most 34 characters.
+pub fn effort_meaning(effort: Effort) -> String {
+    match effort {
+        Effort::Off => "Answers without thinking first.",
+        Effort::Minimal => "Thinks only a moment.",
+        Effort::Low => "Thinks briefly. Quicker.",
+        Effort::Medium => "Thinks some. Fits most questions.",
+        Effort::High => "Thinks longer, for hard problems.",
+        Effort::ExtraHigh => "Thinks much longer. Slower.",
+        Effort::Max => "Thinks as long as it needs.",
+    }
+    .to_string()
+}
+
+/// "Usual for this model. ", before the usual level's meaning.
+pub fn usual_prefix() -> String {
+    "Usual for this model. ".to_string()
+}
+
+/// What more thinking costs this model on this key, in at most 52 characters.
+pub fn effort_cost(access: Access, plan: Plan, openrouter_free: bool) -> &'static str {
+    if openrouter_free {
+        return "This model is free; more thinking only takes longer.";
+    }
+    match (access, plan) {
+        (Access::Free { .. }, _) | (_, Plan::Free { .. }) => "On the free plan, more thinking only takes longer.",
+        (Access::FreeOrPaid, Plan::Unknown) => "Free on the free plan; if billed, it costs more.",
+        _ => "Billed like the answer, so more thinking costs more.",
+    }
+}
+
+/// "Applies from your next message."
+pub fn effort_pending() -> String {
+    "Applies from your next message.".to_string()
+}
+
+/// "Google decides until you choose."
+pub fn effort_none_chosen(service: &str) -> String {
+    format!("{service} decides until you choose.")
+}
+
+/// "Gemini 3.8 Flash doesn't take High effort, so it answered at its usual effort." and, when new
+/// chats' effort was cleared too, " New chats now use its usual effort too."
+pub fn effort_refused(model: &str, word: &str, default_cleared: bool) -> String {
+    let said = format!("{model} doesn't take {word} effort, so it answered at its usual effort.");
+    if default_cleared {
+        format!("{said} {}", new_chats_usual_effort())
+    } else {
+        said
+    }
+}
+
+/// "New chats now use its usual effort too."
+pub fn new_chats_usual_effort() -> String {
+    "New chats now use its usual effort too.".to_string()
+}
+
+/// "Gemini 3 Pro can't turn thinking off, so it answered with its usual thinking."
+pub fn effort_off_refused(model: &str) -> String {
+    format!("{model} can't turn thinking off, so it answered with its usual thinking.")
+}
+
+/// "That level isn't offered for this model."
+pub fn effort_not_offered() -> String {
+    "That level isn't offered for this model.".to_string()
+}
+
+/// "Thought for 3.4 s".
+pub fn thought_for(ms: u64) -> String {
+    format!("Thought for {:.1} s", ms as f64 / 1000.0)
+}
+
+/// The system message every request starts with when the person wrote instructions.
+pub fn instructions_message(text: &str) -> String {
+    format!("The person you're helping asked you to keep this in mind:\n\n{text}")
+}
+
+/// "2,000 of 2,000. The rest was cut."
+pub fn instructions_too_long() -> String {
+    "2,000 of 2,000. The rest was cut.".to_string()
+}
+
+/// "1,850 of 2,000".
+pub fn instructions_count(count: usize) -> String {
+    format!("{} of 2,000", grouped(count as u64))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effort_words_fit_their_lines() {
+        let all = [Effort::Off, Effort::Minimal, Effort::Low, Effort::Medium, Effort::High, Effort::ExtraHigh, Effort::Max];
+        for effort in all {
+            let meaning = effort_meaning(effort);
+            assert!(meaning.chars().count() <= 34, "{meaning} is {} characters", meaning.chars().count());
+        }
+        assert_eq!(effort_word(Effort::ExtraHigh), "Extra high");
+        let plans = [Plan::Unknown, Plan::Free { since: 1, source: PlanSource::Said }, Plan::Paid { since: 1, source: PlanSource::Seen }];
+        let accesses = [Access::Paid, Access::FreeOrPaid, Access::Free { per_day: None, scope: FreeScope::Model }];
+        for plan in plans {
+            for access in accesses.clone() {
+                for free in [false, true] {
+                    let cost = effort_cost(access.clone(), plan, free);
+                    assert!(cost.chars().count() <= 52, "{cost} is {} characters", cost.chars().count());
+                }
+            }
+        }
+        assert_eq!(effort_cost(Access::Paid, Plan::Unknown, true), "This model is free; more thinking only takes longer.");
+        assert_eq!(effort_cost(Access::Paid, Plan::Free { since: 1, source: PlanSource::Said }, false), "On the free plan, more thinking only takes longer.");
+        assert_eq!(effort_cost(Access::FreeOrPaid, Plan::Unknown, false), "Free on the free plan; if billed, it costs more.");
+        assert_eq!(effort_cost(Access::Paid, Plan::Unknown, false), "Billed like the answer, so more thinking costs more.");
+        assert_eq!(
+            effort_refused("Gemini 3.8 Flash", "High", true),
+            "Gemini 3.8 Flash doesn't take High effort, so it answered at its usual effort. New chats now use its usual effort too."
+        );
+        assert_eq!(thought_for(3_400), "Thought for 3.4 s");
+        assert_eq!(instructions_count(1_850), "1,850 of 2,000");
+        assert_eq!(effort_none_chosen("Google"), "Google decides until you choose.");
+    }
 
     #[test]
     fn a_google_id_no_listing_names_reads_as_a_name() {

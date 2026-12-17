@@ -66,6 +66,7 @@ fn rich_w94_brain() -> Arc<FakeSettingsBrain> {
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: "sk-test-1234".to_string(),
             model: "gpt-5.2".to_string(),
+            effort: None,
         }];
         s.prefs.mcp.servers = vec![McpServer {
             name: "filesystem".to_string(),

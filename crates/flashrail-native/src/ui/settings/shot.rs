@@ -1042,6 +1042,7 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
                 base_url: "https://api.openai.com/v1".to_string(),
                 api_key: "sk-preview-masked-key".to_string(),
                 model: "gpt-5.2".to_string(),
+                effort: None,
             },
             Provider {
                 id: "claudeCode".to_string(),
@@ -1050,6 +1051,7 @@ fn seeded_preview_brain() -> Arc<FakeSettingsBrain> {
                 base_url: String::new(),
                 api_key: String::new(),
                 model: String::new(),
+                effort: None,
             },
         ];
         s.prefs.files.roots = vec![r"C:\Users\Brandon\Projects".to_string()];
@@ -1368,6 +1370,7 @@ fn preview_card(
         default_model,
         notice: None,
         offers,
+        effort: None,
     }
 }
 

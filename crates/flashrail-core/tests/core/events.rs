@@ -79,6 +79,17 @@ fn every_event() -> Vec<Sample> {
             "AiFailed",
             "The service did not answer.".to_string(),
         ),
+        sample::<flashrail_core::ai::chat::AiThought>(
+            "AiThought",
+            flashrail_core::ai::chat::Thought { ms: 3_400 },
+        ),
+        sample::<flashrail_core::ai::chat::AiNoted>(
+            "AiNoted",
+            flashrail_core::ai::chat::Noted {
+                words: "Gemini 3.8 Flash doesn't take High effort, so it answered at its usual effort."
+                    .to_string(),
+            },
+        ),
         sample::<ClipboardChanged>("ClipboardChanged", ()),
         sample::<ClipboardSkipped>(
             "ClipboardSkipped",

@@ -1102,6 +1102,8 @@ fn health_rows(open: &str) -> Vec<Summary> {
             plan: PlanChoice::Unknown,
             place: String::new(),
             local: false,
+            effort: String::new(),
+            band: None,
         }),
     })
     .collect()
@@ -1225,6 +1227,7 @@ fn shot_choices(many: bool) -> Choices {
         ],
         footer: words::footer_this_chat(),
         empty: None,
+        effort: None,
     }
 }
 
@@ -1244,6 +1247,7 @@ fn shot_empty_choices() -> Choices {
         }],
         footer: words::footer_this_chat(),
         empty: Some(words::nothing_pickable()),
+        effort: None,
     }
 }
 

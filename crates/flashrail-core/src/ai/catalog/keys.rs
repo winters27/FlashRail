@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::effort::{self, Levels};
 use super::health::{self, HealthInputs};
 use super::listing::{self, FetchError, Refusal};
 use super::offers::{self, OfferInputs};
@@ -212,7 +213,14 @@ fn superseded(check: KeyCheck) -> KeyCheck {
     KeyCheck { verdict: Verdict::Superseded, ..check }
 }
 
-async fn save_provider(core: &'static Core, service: Service, generation: u64, new: Provider, take_default: bool) -> Saved {
+async fn save_provider(
+    core: &'static Core,
+    service: Service,
+    generation: u64,
+    new: Provider,
+    take_default: bool,
+    levels: Option<Levels>,
+) -> Saved {
     let mut stale = false;
     let saved = crate::commands::settings::change_preferences(core, |prefs| {
         if !core.catalogs.is_newest(service, generation) {
@@ -221,11 +229,14 @@ async fn save_provider(core: &'static Core, service: Service, generation: u64, n
         }
         let before = chosen(&prefs.ai).filter(can_chat);
         let ai = &mut prefs.ai;
+        let takes = can_chat(&new) && (take_default || before.is_none());
+        let replaced = ai.providers.iter().find(|held| held.id == new.id).and_then(|held| held.effort);
+        let old = if takes { before.as_ref().and_then(|before| before.effort) } else { replaced };
+        let new = Provider { effort: effort::carry(old, levels.as_ref()), ..new };
         match ai.providers.iter_mut().find(|held| held.id == new.id) {
             Some(held) => *held = new.clone(),
             None => ai.providers.push(new.clone()),
         }
-        let takes = can_chat(&new) && (take_default || before.is_none());
         match before {
             _ if takes => ai.provider = new.id.clone(),
             Some(before) => ai.provider = before.id,
@@ -301,7 +312,8 @@ async fn save_checked(core: &'static Core, check: KeyCheck, saving: Saving) -> K
         _ => None,
     };
 
-    match save_provider(core, service, generation, candidate, take_default).await {
+    let levels = effort::levels_here(&candidate, &candidate.model, Some(&fresh));
+    match save_provider(core, service, generation, candidate, take_default, levels).await {
         Saved::Superseded => return superseded(check),
         Saved::Failed(why) => return KeyCheck { verdict: Verdict::Unexpected, words: why, ..check },
         Saved::Done => {}
@@ -492,7 +504,8 @@ pub async fn add_key_unchecked(core: &'static Core, text: String, service: Optio
     candidate.api_key = key;
     let provider_id = candidate.id.clone();
 
-    match save_provider(core, service, generation, candidate, false).await {
+    let levels = effort::levels_here(&candidate, &candidate.model, None);
+    match save_provider(core, service, generation, candidate, false, levels).await {
         Saved::Superseded => return superseded(check),
         Saved::Failed(why) => return KeyCheck { verdict: Verdict::Unexpected, words: why, ..check },
         Saved::Done => {}
@@ -537,6 +550,7 @@ pub async fn add_custom(core: &'static Core, name: String, address: String, key:
         base_url: address.trim().to_string(),
         api_key: key,
         model: String::new(),
+        effort: None,
     };
 
     let checked = listed(&candidate, service).await;
@@ -628,17 +642,23 @@ pub async fn remove_key(core: &'static Core, provider_id: &str) -> Result<String
     let mut found = false;
     let mut said = String::new();
     crate::commands::settings::change_preferences(core, |prefs| {
-        let was_default = chosen(&prefs.ai).is_some_and(|default| default.id == provider_id);
+        let removed = chosen(&prefs.ai).filter(|default| default.id == provider_id);
+        let was_default = removed.is_some();
         let before = prefs.ai.providers.len();
         prefs.ai.providers.retain(|held| held.id != provider_id);
         found = prefs.ai.providers.len() != before;
         if !found || !was_default {
             return;
         }
+        let old = removed.and_then(|removed| removed.effort);
+        let carried = |held: &mut Provider| {
+            held.effort = effort::carry(old, effort::levels_here(held, &held.model, facts.get(&held.id)).as_ref());
+        };
         match suggestion(&prefs.ai.providers, &facts, &usage) {
             Some((id, offer)) => {
                 if let Some(held) = prefs.ai.providers.iter_mut().find(|held| held.id == id) {
                     held.model = offer.id.clone();
+                    carried(held);
                 }
                 prefs.ai.provider = id;
                 said = words::new_chats_now_use(&offer.name);
@@ -654,6 +674,9 @@ pub async fn remove_key(core: &'static Core, provider_id: &str) -> Result<String
                     Some((id, name)) => {
                         if !name.trim().is_empty() {
                             said = words::new_chats_now_use(&name);
+                        }
+                        if let Some(held) = prefs.ai.providers.iter_mut().find(|held| held.id == id) {
+                            carried(held);
                         }
                         prefs.ai.provider = id;
                     }
@@ -675,7 +698,9 @@ pub async fn remove_key(core: &'static Core, provider_id: &str) -> Result<String
 /// Makes one key's model the one new chats and Quick AI use.
 pub async fn set_default(core: &'static Core, provider_id: &str, model: &str) -> Result<(), String> {
     let mut refused = None;
+    let facts = core.keys.get(provider_id);
     crate::commands::settings::change_preferences(core, |prefs| {
+        let old = chosen(&prefs.ai).and_then(|default| default.effort);
         match prefs.ai.providers.iter_mut().find(|held| held.id == provider_id) {
             None => refused = Some(GONE.to_string()),
             Some(held) if !can_chat(&*held) => refused = Some(words::cant_chat()),
@@ -683,6 +708,7 @@ pub async fn set_default(core: &'static Core, provider_id: &str, model: &str) ->
                 if !model.trim().is_empty() {
                     held.model = model.trim().to_string();
                 }
+                held.effort = effort::carry(old, effort::levels_here(held, &held.model, facts.as_ref()).as_ref());
                 prefs.ai.provider = provider_id.to_string();
             }
         }
@@ -735,10 +761,15 @@ pub async fn set_address(core: &'static Core, provider_id: &str, url: &str) -> R
 /// Changes the model id a key asks for, as typed.
 pub async fn set_model_id(core: &'static Core, provider_id: &str, id: &str) -> Result<(), String> {
     let id = id.trim().to_string();
-    change_provider(core, provider_id, move |held| held.model = id).await
+    let facts = core.keys.get(provider_id);
+    change_provider(core, provider_id, move |held| {
+        held.model = id;
+        held.effort = effort::carry(held.effort, effort::levels_here(held, &held.model, facts.as_ref()).as_ref());
+    })
+    .await
 }
 
-fn card_of(provider: &Provider, facts: Option<&KeyFacts>, usage: &[Usage], verdict_words: String) -> KeyCard {
+fn card_of(provider: &Provider, facts: Option<&KeyFacts>, usage: &[Usage], verdict_words: String, is_default: bool) -> KeyCard {
     let service = Service::of(provider);
     let own = own_facts(provider, facts);
     let verdict = own.and_then(|facts| facts.verdict);
@@ -769,6 +800,13 @@ fn card_of(provider: &Provider, facts: Option<&KeyFacts>, usage: &[Usage], verdi
         .map(|listing| offers_for(provider, facts, &listing, usage))
         .unwrap_or_default();
     let retired = service == Service::Google && plans::retired(&model_key(&provider.model), crate::dates::today()).is_some();
+    let effort = is_default
+        .then(|| {
+            let key = model_key(&provider.model);
+            let access = offers.iter().find(|offer| model_key(&offer.id) == key).map(|offer| &offer.access);
+            effort::band_for(provider, &provider.model, provider.effort, own, access)
+        })
+        .flatten();
     KeyCard {
         provider_id: provider.id.clone(),
         service,
@@ -782,6 +820,7 @@ fn card_of(provider: &Provider, facts: Option<&KeyFacts>, usage: &[Usage], verdi
         default_model: (!provider.model.trim().is_empty()).then(|| model_name(provider, facts)),
         notice: retired.then(words::default_retired_notice),
         offers,
+        effort,
     }
 }
 
@@ -802,6 +841,7 @@ pub async fn check_again(core: &'static Core, provider_id: &str) -> KeyCard {
             default_model: None,
             notice: None,
             offers: Vec::new(),
+            effort: None,
         };
     };
     let service = Service::of(&held);
@@ -824,6 +864,7 @@ pub async fn check_again(core: &'static Core, provider_id: &str) -> KeyCard {
         if let Some(listing) = &checked.listing {
             facts.listing = Some(listing.clone());
         }
+        facts.effort_refused.clear();
         *facts != before
     });
     if changed {
@@ -833,7 +874,8 @@ pub async fn check_again(core: &'static Core, provider_id: &str) -> KeyCard {
         Verdict::Accepted => String::new(),
         verdict => refused_words(service, verdict, checked.refusal.as_ref()),
     };
-    card_of(&held, core.keys.get(&held.id).as_ref(), &usage, said)
+    let is_default = chosen(&ai).is_some_and(|default| default.id == held.id);
+    card_of(&held, core.keys.get(&held.id).as_ref(), &usage, said, is_default)
 }
 
 /// Every key's card, in the order they were added.
@@ -841,9 +883,13 @@ pub async fn cards(core: &'static Core) -> Vec<KeyCard> {
     let ai = core.prefs.inner.lock().await.ai.clone();
     let facts = core.keys.all();
     let usage = core.ledger.report(crate::dates::today());
+    let default_id = chosen(&ai).map(|default| default.id);
     ai.providers
         .iter()
-        .map(|provider| card_of(provider, facts.get(&provider.id), &usage, String::new()))
+        .map(|provider| {
+            let is_default = default_id.as_deref() == Some(provider.id.as_str());
+            card_of(provider, facts.get(&provider.id), &usage, String::new(), is_default)
+        })
         .collect()
 }
 
@@ -904,7 +950,26 @@ pub async fn choices(core: &'static Core, conversation: Option<String>) -> Choic
         .collect();
 
     let empty = (!groups.iter().any(|group| group.offers.iter().any(|offer| offer.pickable))).then(words::nothing_pickable);
-    Choices { recent, groups, footer, empty }
+    let opened_on = match conversation.as_deref().and_then(|id| core.chat.answerer_of(id)) {
+        Some(answerer) => ai
+            .providers
+            .iter()
+            .find(|held| held.id == answerer.provider)
+            .map(|held| (held, answerer.model.clone(), answerer.effort)),
+        None => chosen(&ai)
+            .and_then(|default| ai.providers.iter().find(|held| held.id == default.id))
+            .map(|held| (held, held.model.clone(), held.effort)),
+    };
+    let effort = opened_on.and_then(|(provider, model, picked)| {
+        let key = model_key(&model);
+        let access = groups
+            .iter()
+            .find(|group| group.provider_id == provider.id)
+            .and_then(|group| group.offers.iter().find(|offer| model_key(&offer.id) == key))
+            .map(|offer| &offer.access);
+        effort::band_for(provider, &model, picked, facts.get(&provider.id), access)
+    });
+    Choices { recent, groups, footer, empty, effort }
 }
 
 async fn refresh(core: &'static Core, provider: Provider) {

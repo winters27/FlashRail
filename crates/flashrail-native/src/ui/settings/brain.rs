@@ -1324,6 +1324,7 @@ fn stopped_card(provider_id: String) -> KeyCard {
         default_model: None,
         notice: None,
         offers: Vec::new(),
+        effort: None,
     }
 }
 

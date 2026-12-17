@@ -872,6 +872,7 @@ fn a_free_model_answered_under_its_paid_id_is_priced_free() {
                 input: Some(0.0),
                 output: Some(0.0),
                 created: None,
+                reasoning: None,
             },
             ListedModel {
                 id: "google/gemma-4-31b-it".into(),
@@ -880,6 +881,7 @@ fn a_free_model_answered_under_its_paid_id_is_priced_free() {
                 input: Some(0.1),
                 output: Some(0.3),
                 created: None,
+                reasoning: None,
             },
         ],
         ..Listing::default()

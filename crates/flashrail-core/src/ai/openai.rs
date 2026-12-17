@@ -311,6 +311,7 @@ pub fn body(
     provider: &Provider,
     messages: &[Message],
     tools: Option<&serde_json::Value>,
+    effort: Option<(super::catalog::Service, super::catalog::effort::Effort)>,
 ) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": provider.model,
@@ -332,6 +333,11 @@ pub fn body(
     // does not know, and nothing else has a cost to report.
     if sums_the_cost(&provider.base_url) {
         body["usage"] = serde_json::json!({ "include": true });
+    }
+
+    if let Some((service, effort)) = effort {
+        let (field, value) = super::catalog::effort::param(service, effort);
+        body[field] = value;
     }
 
     body
@@ -585,7 +591,7 @@ pub async fn ask(
     give_up: &(dyn Fn() -> bool + Sync),
     on_piece: impl FnMut(Piece),
 ) -> Result<Said, String> {
-    ask_heard(client, provider, messages, tools, give_up, on_piece)
+    ask_heard(client, provider, messages, tools, None, give_up, on_piece)
         .await
         .map_err(|failure| match failure {
             AskFailure::Refused(refused) => refused.sentence,
@@ -614,6 +620,7 @@ pub async fn ask_heard(
     provider: &Provider,
     messages: &[Message],
     tools: Option<&serde_json::Value>,
+    effort: Option<(super::catalog::Service, super::catalog::effort::Effort)>,
     give_up: &(dyn Fn() -> bool + Sync),
     mut on_piece: impl FnMut(Piece),
 ) -> Result<Said, AskFailure> {
@@ -624,12 +631,13 @@ pub async fn ask_heard(
 
     let mut request = client
         .post(endpoint(&provider.base_url))
-        .json(&body(provider, messages, tools));
+        .json(&body(provider, messages, tools, effort));
 
     for (name, value) in headers(provider) {
         request = request.header(name, value);
     }
 
+    let sent = std::time::Instant::now();
     let response = request
         .send()
         .await
@@ -674,7 +682,19 @@ pub async fn ask_heard(
         while let Some(at) = pending.find('\n') {
             let line: String = pending.drain(..=at).collect();
 
-            match parse_line(&line) {
+            let event = parse_line(&line);
+            let kind = match &event {
+                Event::Text(_) => Some(First::Text),
+                Event::Thinking(_) => Some(First::Thinking),
+                Event::Calling(_) => Some(First::Call),
+                _ => None,
+            };
+            if let Some(kind) = kind.filter(|_| first.is_none()) {
+                said.first = kind;
+                said.first_after_ms = Some(sent.elapsed().as_millis() as u64);
+            }
+
+            match event {
                 Event::Text(text) => {
                     first.get_or_insert_with(std::time::Instant::now);
                     said.text.push_str(&text);
@@ -740,6 +760,20 @@ pub struct Said {
     /// Not an error. What arrived is still an answer and is still worth
     /// keeping: somebody who stops a reply has usually read enough of it.
     pub stopped: bool,
+    /// Milliseconds from just before the request was sent to its first text, thinking or call.
+    pub first_after_ms: Option<u64>,
+    /// What came first.
+    pub first: First,
+}
+
+/// The kind of a request's first output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum First {
+    Text,
+    Thinking,
+    Call,
+    #[default]
+    Nothing,
 }
 
 /// Which models this service has.
@@ -1050,6 +1084,7 @@ mod tests {
                 &provider("http://x/v1", "", "qwen3:1.7b"),
                 &[Message::system("be brief"), Message::user("hello")],
                 None,
+                None,
             );
 
             assert_eq!(sent["model"], "qwen3:1.7b");
@@ -1061,7 +1096,7 @@ mod tests {
         /// feels broken even when it is not.
         #[test]
         fn it_always_asks_for_a_stream() {
-            let sent = body(&provider("http://x/v1", "", "m"), &[], None);
+            let sent = body(&provider("http://x/v1", "", "m"), &[], None, None);
             assert_eq!(sent["stream"], true);
         }
 
@@ -1069,8 +1104,29 @@ mod tests {
         /// was asked for.
         #[test]
         fn usage_is_asked_for_alongside_the_stream() {
-            let sent = body(&provider("http://x/v1", "", "m"), &[], None);
+            let sent = body(&provider("http://x/v1", "", "m"), &[], None, None);
             assert_eq!(sent["stream_options"]["include_usage"], true);
+        }
+
+        #[test]
+        fn the_effort_goes_in_the_field_each_service_reads() {
+            use crate::ai::catalog::effort::Effort;
+            use crate::ai::catalog::Service;
+
+            let plain = provider("http://x/v1", "", "m");
+            for service in [Service::OpenAi, Service::Google, Service::Xai] {
+                let sent = body(&plain, &[], None, Some((service, Effort::High)));
+                assert_eq!(sent["reasoning_effort"], "high", "{service:?}");
+                assert!(sent.get("reasoning").is_none(), "{service:?}");
+            }
+            let sent = body(&plain, &[], None, Some((Service::OpenRouter, Effort::ExtraHigh)));
+            assert_eq!(sent["reasoning"], serde_json::json!({ "effort": "xhigh" }));
+            assert!(sent.get("reasoning_effort").is_none());
+
+            let mut chosen = plain.clone();
+            chosen.effort = Some(Effort::Max);
+            let sent = body(&chosen, &[], None, None);
+            assert!(sent.get("reasoning_effort").is_none() && sent.get("reasoning").is_none(), "{sent}");
         }
 
         /// The working stays with the answer and goes nowhere else. A service
@@ -1484,18 +1540,18 @@ mod tests {
         /// "no tools", and several services answer it differently.
         #[test]
         fn no_tools_means_the_field_is_absent() {
-            let sent = body(&provider("http://x/v1", "", "m"), &[], None);
+            let sent = body(&provider("http://x/v1", "", "m"), &[], None, None);
             assert!(sent.get("tools").is_none());
 
             let empty = serde_json::json!([]);
-            let sent = body(&provider("http://x/v1", "", "m"), &[], Some(&empty));
+            let sent = body(&provider("http://x/v1", "", "m"), &[], Some(&empty), None);
             assert!(sent.get("tools").is_none(), "an empty list was sent as one");
         }
 
         #[test]
         fn the_tool_list_rides_along_when_there_is_one() {
             let tools = crate::ai::tools::as_request();
-            let sent = body(&provider("http://x/v1", "", "m"), &[], Some(&tools));
+            let sent = body(&provider("http://x/v1", "", "m"), &[], Some(&tools), None);
             assert!(sent["tools"]
                 .as_array()
                 .is_some_and(|list| !list.is_empty()));
@@ -1618,11 +1674,11 @@ mod tests {
             provider.model = "m".to_string();
 
             provider.base_url = "https://openrouter.ai/api/v1".to_string();
-            let sent = body(&provider, &[], None);
+            let sent = body(&provider, &[], None, None);
             assert_eq!(sent["usage"]["include"], true);
 
             provider.base_url = "https://api.openai.com/v1".to_string();
-            let sent = body(&provider, &[], None);
+            let sent = body(&provider, &[], None, None);
             assert!(sent.get("usage").is_none(), "{sent}");
         }
 
@@ -1766,6 +1822,7 @@ mod tests {
                     "Which windows are open on this machine right now? Use a tool to find out.",
                 )],
                 Some(&tools),
+                None,
             );
             std::fs::write(
                 std::env::temp_dir().join("flashrail-tool-request.json"),

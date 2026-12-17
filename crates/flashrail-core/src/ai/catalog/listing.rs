@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::effort::Effort;
 use super::recognize::redact;
-use super::{model_key, plans, ListedModel, Listing, Service, Verdict};
+use super::{model_key, plans, ListedModel, Listing, Reasoning, Service, Verdict};
 use crate::ai::provider::{short_model, Provider, Wire};
 
 /// How long a listing may take to connect.
@@ -272,6 +273,7 @@ pub fn parse(service: Service, body: &Value) -> Listing {
                     input: prompt.filter(|_| priced),
                     output: completion.filter(|_| priced),
                     created: row.get("created").and_then(Value::as_i64),
+                    reasoning: reasoning_of(row),
                     ..named(text(row, "id"), text(row, "name"), chat)
                 }
             })
@@ -285,6 +287,22 @@ pub fn parse(service: Service, body: &Value) -> Listing {
         Service::ClaudeCode => return claude_code_listing(),
     };
     Listing { models, ..Listing::default() }
+}
+
+fn reasoning_of(row: &Value) -> Option<Reasoning> {
+    let reasoning = row.get("reasoning")?;
+    let listed = reasoning.get("supported_efforts")?.as_array()?;
+    let mandatory = reasoning.get("mandatory").and_then(Value::as_bool).unwrap_or(false);
+    let mut efforts: Vec<Effort> = listed
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(Effort::from_wire)
+        .filter(|effort| !(mandatory && *effort == Effort::Off))
+        .collect();
+    efforts.sort();
+    efforts.dedup();
+    let default = reasoning.get("default_effort").and_then(Value::as_str).and_then(Effort::from_wire);
+    Some(Reasoning { efforts, default, mandatory })
 }
 
 /// OpenRouter's key body: whether the account never bought credit, and its free requests a day.
@@ -548,6 +566,35 @@ mod tests {
 
         let key = serde_json::json!({"data": {"is_free_tier": true, "free_model_daily_requests": {"limit": 50, "used": 3, "remaining": 47}}});
         assert_eq!(parse_openrouter_key(&key), (Some(true), Some(50)));
+    }
+
+    #[test]
+    fn openrouter_reasoning_levels_come_from_its_listing() {
+        use Effort::{ExtraHigh, High, Low, Max, Medium, Off};
+
+        let body: Value =
+            serde_json::from_str(include_str!("../../../tests/core/fixtures/catalog/openrouter-reasoning.json")).expect("fixture");
+        let listing = parse(Service::OpenRouter, &body);
+        let model = |id: &str| listing.models.iter().find(|model| model.id == id).expect(id).clone();
+
+        let deepseek = model("deepseek/deepseek-v4.1-flash-1214").reasoning.expect("deepseek reasons");
+        assert_eq!(deepseek.efforts, vec![Off, Low, High, Max]);
+        assert_eq!(deepseek.default, Some(High));
+        assert!(!deepseek.mandatory);
+
+        assert_eq!(model("qwen/qwen3.8-flash-next").reasoning, None);
+
+        let astra = model("openai/gpt-6.3-astra").reasoning.expect("astra reasons");
+        assert_eq!(astra.efforts, vec![Low, Medium, High, ExtraHigh, Max]);
+        assert!(astra.mandatory);
+
+        assert_eq!(model("google/lyria-4").reasoning, None);
+
+        let mandatory = parse(
+            Service::OpenRouter,
+            &serde_json::json!({"data": [{"id": "a/b", "reasoning": {"mandatory": true, "supported_efforts": ["high", "none", "ultra"]}}]}),
+        );
+        assert_eq!(mandatory.models[0].reasoning.as_ref().expect("levels").efforts, vec![High]);
     }
 
     #[test]

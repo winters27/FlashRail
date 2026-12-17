@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::ai::pricing::Rate;
 use crate::ai::provider::Provider;
 
+pub mod effort;
 pub mod facts;
 pub mod health;
 pub mod keys;
@@ -288,6 +289,31 @@ pub struct KeyCard {
     /// "Your default model was retired. Pick one below for new chats." when it applies.
     pub notice: Option<String>,
     pub offers: Vec<ModelOffer>,
+    /// The default model's levels, on the card of the key new chats use; `None` elsewhere.
+    pub effort: Option<EffortBand>,
+}
+
+/// One level a band offers, with its words.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortLevel {
+    pub effort: effort::Effort,
+    pub word: String,
+    /// What it does, starting "Usual for this model. " on the model's usual level.
+    pub meaning: String,
+}
+
+/// The levels a model offers, which one a turn would send, and what more thinking costs.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortBand {
+    pub levels: Vec<EffortLevel>,
+    /// The chosen level when offered, else the usual one.
+    pub shown: Option<effort::Effort>,
+    pub usual: Option<effort::Effort>,
+    pub cost: String,
+    /// "Google decides until you choose.", for the meaning line with nothing shown.
+    pub none_chosen: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -338,6 +364,9 @@ pub struct Who {
     pub place: String,
     /// The answering model runs on this PC or the network, so its speed is worth showing.
     pub local: bool,
+    /// The shown level's word, "" when the model has no known levels.
+    pub effort: String,
+    pub band: Option<EffortBand>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -357,6 +386,8 @@ pub struct Choices {
     pub footer: String,
     /// "Add an API key to start chatting." / "No model your keys can use right now." when nothing is pickable.
     pub empty: Option<String>,
+    /// The band for the model the picker opened on.
+    pub effort: Option<EffortBand>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -559,7 +590,27 @@ impl Catalogs {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-pub struct ListedModel { pub id: String, pub name: String, pub chat: bool, pub input: Option<f64>, pub output: Option<f64>, pub created: Option<i64> }
+pub struct ListedModel {
+    pub id: String,
+    pub name: String,
+    pub chat: bool,
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub created: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Reasoning>,
+}
+
+/// The thinking levels a listing says a model takes (OpenRouter), ascending.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Reasoning {
+    #[serde(deserialize_with = "effort::known")]
+    pub efforts: Vec<effort::Effort>,
+    #[serde(deserialize_with = "effort::lenient")]
+    pub default: Option<effort::Effort>,
+    pub mandatory: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -585,4 +636,7 @@ pub struct KeyFacts {
     /// Model key -> when its daily limit was learned (seconds), written and cleared with `limited_until`.
     pub limited_at: std::collections::BTreeMap<String, i64>,
     pub listing: Option<Listing>,
+    /// Model key -> the levels its service refused for this key, cleared when the key is checked again.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty", deserialize_with = "effort::known_by_model")]
+    pub effort_refused: std::collections::BTreeMap<String, Vec<effort::Effort>>,
 }

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::TimeZone;
 
+use super::effort;
 use super::offers::{self, OfferInputs};
 use super::{
     listing, model_key, plans, recognize, settings_key, words, Access, Fix, FixAction, Health, KeyFacts, ModelOffer,
@@ -327,6 +328,23 @@ pub fn who(inputs: &HealthInputs) -> Option<Who> {
         .provider
         .and_then(|provider| facts_for(inputs, provider))
         .map_or(PlanChoice::Unknown, |facts| facts.plan.choice());
+    let chosen = match inputs.answerer {
+        Some(answerer) => answerer.effort,
+        None => target.provider.and_then(|provider| provider.effort),
+    };
+    let band = target.provider.and_then(|provider| {
+        let key = model_key(&target.model);
+        let built = match inputs.offers {
+            Some(all) => all.get(&provider.id).cloned(),
+            None => built_offers(inputs, provider),
+        };
+        let access = built
+            .as_ref()
+            .and_then(|built| built.iter().find(|offer| model_key(&offer.id) == key))
+            .map(|offer| offer.access.clone());
+        effort::band_for(provider, &target.model, chosen, facts_for(inputs, provider), access.as_ref())
+    });
+    let effort = band.as_ref().and_then(|band| band.shown).map(words::effort_word).unwrap_or_default();
     Some(Who {
         provider_id: target.provider_id.clone(),
         provider_name: provider_name(&target),
@@ -338,6 +356,8 @@ pub fn who(inputs: &HealthInputs) -> Option<Who> {
         plan,
         place: service.map(|service| words::answer_place(service, on_this_pc)).unwrap_or_default(),
         local: service == Some(Service::Local),
+        effort,
+        band,
     })
 }
 
@@ -410,7 +430,7 @@ mod tests {
             Case {
                 providers: vec![google(), openai()],
                 facts,
-                answerer: answerer.map(|(provider, model)| Answerer { provider: provider.into(), model: model.into() }),
+                answerer: answerer.map(|(provider, model)| Answerer { provider: provider.into(), model: model.into(), effort: None }),
             }
         }
 
@@ -632,6 +652,7 @@ mod tests {
             base_url: "https://api.anthropic.com/v1/".into(),
             api_key: format!("sk-ant-{}", "z".repeat(40)),
             model: "claude-opus-5-5".into(),
+            effort: None,
         };
         assert_eq!(Service::of(&compatible), Service::Anthropic);
 
