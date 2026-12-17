@@ -56,6 +56,11 @@ pub fn read(path: &str) -> Result<Attached, String> {
     let bytes = data.len();
 
     if let Some(mime) = image_type(&data) {
+        let (mime, data) = match mime {
+            "image/bmp" => ("image/png", bmp_as_png(&name, &data)?),
+            _ => (mime, data),
+        };
+        let bytes = data.len();
         if bytes > MOST_IMAGE {
             return Err(format!(
                 "{name} is {}, and a picture has to be under {} to send.",
@@ -98,6 +103,15 @@ pub fn read(path: &str) -> Result<Attached, String> {
         body: whole,
         bytes,
     })
+}
+
+/// A bitmap as PNG, every pixel kept: no AI service takes BMP, and PNG is a fraction of its size.
+fn bmp_as_png(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let unreadable = || format!("{name} could not be read as a picture.");
+    let picture = image::load_from_memory_with_format(data, image::ImageFormat::Bmp).map_err(|_| unreadable())?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut png, image::ImageFormat::Png).map_err(|_| unreadable())?;
+    Ok(png.into_inner())
 }
 
 /// What kind of picture this is, read from the bytes rather than the name.
@@ -179,6 +193,25 @@ mod tests {
             let jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
             let attached = read(&a_file("lying.png", &jpeg)).expect("a picture");
             assert!(attached.body.starts_with("data:image/jpeg;base64,"));
+        }
+
+        #[test]
+        fn a_bitmap_goes_as_png() {
+            let mut bmp = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(3, 2, image::Rgb([200, 30, 30])))
+                .write_to(&mut bmp, image::ImageFormat::Bmp)
+                .expect("a bitmap");
+            let attached = read(&a_file("scan.bmp", bmp.get_ref())).expect("a picture");
+            assert_eq!(attached.name, "flashrail-attach-scan.bmp");
+            let data = attached.body.strip_prefix("data:image/png;base64,").expect("sent as PNG");
+            let png = base64::engine::general_purpose::STANDARD.decode(data).expect("base64");
+            assert_eq!(image_type(&png), Some("image/png"));
+            assert_eq!(attached.bytes, png.len());
+            let back = image::load_from_memory(&png).expect("a PNG").to_rgb8();
+            assert_eq!((back.width(), back.height(), back.get_pixel(2, 1).0), (3, 2, [200, 30, 30]));
+
+            let refused = read(&a_file("broken.bmp", b"BM not really a bitmap")).expect_err("refused");
+            assert!(refused.contains("flashrail-attach-broken.bmp"), "{refused}");
         }
 
         #[test]

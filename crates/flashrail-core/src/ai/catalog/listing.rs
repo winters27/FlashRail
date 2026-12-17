@@ -175,6 +175,10 @@ pub fn verdict_of(service: Service, key: &str, refusal: &Refusal) -> Verdict {
         return Verdict::SpendLimit;
     }
 
+    if service == Service::Anthropic && status == 400 && lower.contains("credit balance is too low") {
+        return Verdict::NoCredit;
+    }
+
     if status == 402
         || (service == Service::OpenAi && status == 429 && matches!(code, "credit_balance_exhausted" | "insufficient_quota"))
         || (service == Service::Xai && status == 403 && lower.contains("credit"))
@@ -363,14 +367,14 @@ pub async fn fetch(client: &reqwest::Client, provider: &Provider, now: i64) -> R
         Service::Anthropic => {
             let headers = vec![
                 ("x-api-key".to_string(), key.to_string()),
-                ("anthropic-version".to_string(), "2023-06-01".to_string()),
+                ("anthropic-version".to_string(), crate::ai::anthropic::VERSION.to_string()),
             ];
             let mut models = Vec::new();
             let mut after: Option<String> = None;
             for _ in 0..MOST_PAGES {
                 let url = match &after {
-                    Some(last) => format!("{base}/v1/models?limit=1000&after_id={last}"),
-                    None => format!("{base}/v1/models?limit=1000"),
+                    Some(last) => crate::ai::anthropic::endpoint(base, &format!("models?limit=1000&after_id={last}")),
+                    None => crate::ai::anthropic::endpoint(base, "models?limit=1000"),
                 };
                 let body = get_ok(client, &url, &headers, key).await?;
                 models.extend(parse(Service::Anthropic, &body).models);

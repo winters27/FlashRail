@@ -384,7 +384,7 @@ pub fn accepted(service: Service, model: &str) -> String {
             "{short} accepted this key. {short} charges for every question and needs credit on the account; a ChatGPT subscription doesn't count."
         ),
         Service::Anthropic => format!(
-            "{short} accepted this key. {short} charges for every question and needs credit on the account; a Claude subscription doesn't count. FlashRail can't chat with Anthropic keys yet."
+            "{short} accepted this key. {short} charges for every question and needs credit on the account; a Claude subscription doesn't pay for it, but Max, Ultra and Team plans include monthly API credits to claim."
         ),
         Service::Xai => format!(
             "{short} accepted this key. {short} charges for every question and needs credit on the account; a SuperGrok subscription doesn't count."
@@ -466,6 +466,44 @@ pub fn unexpected(service: Service, status: u16, message: &str) -> String {
     format!("{} answered with an error ({status}): {message}", subject(service))
 }
 
+/// The service too busy to answer, after FlashRail tried again.
+pub fn overloaded(service: Service) -> String {
+    format!("{} is busy right now. Try again in a minute.", subject(service))
+}
+
+/// Too many questions too quickly for this key, or a wait longer than FlashRail sits through.
+pub fn rate_limited(service: Service) -> String {
+    format!("{} is limiting how often this key can ask. Wait a moment, then try again.", subject(service))
+}
+
+/// The model declined to answer; `category` is the reason the service gave, when it gave one.
+pub fn declined(category: Option<&str>) -> String {
+    match category {
+        Some("cyber") => "Claude declined to answer this. Its safety check flags some security questions; rewording it or choosing another model can help.",
+        Some("bio") => "Claude declined to answer this. Its safety check flags some biology questions; choosing another model can help.",
+        _ => "Claude declined to answer this. Rewording it or choosing another model can help.",
+    }
+    .to_string()
+}
+
+/// The line under an answer that ended early: `why` is the service's stop reason, nothing when
+/// the answer simply stopped arriving.
+pub fn cut_short(why: Option<&str>) -> String {
+    match why {
+        Some("model_context_window_exceeded") => {
+            "This conversation is now too long for the model, so the answer stops here. Start a new chat to keep going."
+        }
+        Some(_) => "The answer stops here: it reached the longest answer one question can have.",
+        None => "The answer stopped arriving part way, so it may be incomplete.",
+    }
+    .to_string()
+}
+
+/// The service closed its answer before saying anything.
+pub fn stopped_answering(service: Service) -> String {
+    format!("{} stopped answering before it said anything. Try again.", subject(service))
+}
+
 /// The same key pasted twice.
 pub fn already_added() -> String {
     "This key is already added.".to_string()
@@ -515,11 +553,8 @@ pub fn answer_place(service: Service, on_this_pc: bool) -> String {
 }
 
 /// A key card's status word for a key's verdict.
-pub fn status(verdict: Option<super::Verdict>, can_chat: bool) -> String {
+pub fn status(verdict: Option<super::Verdict>) -> String {
     use super::Verdict;
-    if !can_chat {
-        return "Can't chat yet".to_string();
-    }
     match verdict {
         Some(Verdict::NotAccepted) => "Not accepted",
         Some(Verdict::NoCredit) => "Out of credit",
@@ -559,7 +594,7 @@ pub fn service_note(service: Service) -> String {
     match service {
         Service::Google => "Google Gemini: a key from Google AI Studio, with a free plan in most countries.",
         Service::OpenAi => "OpenAI: a developer key. Every question is charged; a ChatGPT subscription doesn't count.",
-        Service::Anthropic => "Anthropic: a console key. FlashRail can't chat with Anthropic keys yet.",
+        Service::Anthropic => "Anthropic: a console key. Every question is charged; Max, Ultra and Team plans include monthly API credits.",
         Service::Xai => "xAI: a console key. Every question is charged; a SuperGrok subscription doesn't count.",
         Service::OpenRouter => "OpenRouter: one key for many models, some of them free.",
         Service::Local => "Ollama: models that run on this PC, free and private.",
@@ -715,11 +750,6 @@ pub fn google_model_name(id: &str) -> String {
     words.join(" ").replace("Flash Lite", "Flash-Lite")
 }
 
-/// Label for every Anthropic model.
-pub fn cant_chat() -> String {
-    "FlashRail can't chat with Anthropic keys yet".to_string()
-}
-
 /// Label for a retired Google model.
 pub fn retired() -> String {
     "Google retired this model".to_string()
@@ -845,7 +875,6 @@ pub fn health_word(health: Health, model: &str) -> String {
         Health::Works => model,
         Health::NoKey => "No AI key yet",
         Health::KeyRemoved => "Key removed",
-        Health::CantChat => "Can't chat yet",
         Health::Retired => "Model retired",
         Health::NotFound => "Not found",
         Health::KeyRejected => "Key not accepted",
@@ -869,12 +898,6 @@ pub fn health_sentence(health: Health, service: Service, model: &str, back_at: &
         (Health::KeyRemoved, false) => format!("The key this chat used was removed, so it can't continue on {model}."),
         (Health::KeyRemoved, true) => {
             "The key your default model used was removed. Choose another to start a chat.".to_string()
-        }
-        (Health::CantChat, false) => {
-            format!("FlashRail can't chat with Anthropic keys yet, so this chat can't continue on {model}.")
-        }
-        (Health::CantChat, true) => {
-            "FlashRail can't chat with Anthropic keys yet. Choose another model for new chats.".to_string()
         }
         (Health::Retired, false) => {
             format!("Google retired {model}. Your next message may fail or be answered by a different model.")
@@ -1159,6 +1182,29 @@ mod tests {
     }
 
     #[test]
+    fn nothing_says_an_anthropic_key_cannot_chat() {
+        for words in [accepted(Service::Anthropic, "Claude Sonnet 5.5"), service_note(Service::Anthropic)] {
+            assert!(!words.to_lowercase().contains("can't chat"), "{words}");
+            assert!(words.contains("Max, Ultra and Team plans include monthly API credits"), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_busy_declining_or_cut_short_answer_reads_plainly() {
+        assert_eq!(overloaded(Service::Anthropic), "Anthropic is busy right now. Try again in a minute.");
+        assert_eq!(
+            rate_limited(Service::Anthropic),
+            "Anthropic is limiting how often this key can ask. Wait a moment, then try again."
+        );
+        assert_eq!(stopped_answering(Service::Anthropic), "Anthropic stopped answering before it said anything. Try again.");
+        assert!(declined(Some("cyber")).contains("security"));
+        assert!(declined(Some("bio")).contains("biology"));
+        assert_eq!(declined(None), declined(Some("something_new")));
+        assert_ne!(cut_short(Some("max_tokens")), cut_short(None));
+        assert!(cut_short(Some("model_context_window_exceeded")).contains("Start a new chat"));
+    }
+
+    #[test]
     fn a_google_id_no_listing_names_reads_as_a_name() {
         assert_eq!(google_model_name("gemini-2.5-pro"), "Gemini 2.5 Pro");
         assert_eq!(google_model_name("models/gemini-3.1-flash-lite-preview"), "Gemini 3.1 Flash-Lite Preview");
@@ -1181,9 +1227,8 @@ mod tests {
             (Some(Verdict::NotCheckedYet), "Not checked yet"),
             (None, "Not checked yet"),
         ] {
-            assert_eq!(status(verdict, true), said, "{verdict:?}");
+            assert_eq!(status(verdict), said, "{verdict:?}");
         }
-        assert_eq!(status(Some(Verdict::Accepted), false), "Can't chat yet");
     }
 
     #[test]

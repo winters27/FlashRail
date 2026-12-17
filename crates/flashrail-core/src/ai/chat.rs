@@ -504,17 +504,18 @@ fn trim(messages: &mut Vec<Message>) {
     }
 
     // Then the attachment bodies, newest first until the budget is spent.
+    let asking = messages.last().filter(|message| message.role == "user").map(|_| messages.len() - 1);
     let mut spent = 0usize;
 
-    for message in messages.iter_mut().rev() {
+    for (at, message) in messages.iter_mut().enumerate().rev() {
         for attached in message.attachments.iter_mut() {
             if attached.body.is_empty() {
                 continue;
             }
 
-            spent += attached.body.len();
+            spent += if attached.is_image() { attached.bytes } else { attached.body.len() };
 
-            if spent > KEEP_ATTACHED_BYTES {
+            if spent > KEEP_ATTACHED_BYTES && Some(at) != asking {
                 // The name and the size stay, so the chip that names it still
                 // reads correctly. The body is what was large.
                 attached.body.clear();
@@ -1210,12 +1211,32 @@ impl Chat {
         }
     }
 
+    /// What the next request sends: the open conversation, less any question the model declined.
     fn context(&self) -> Vec<Message> {
         self.held
             .lock()
             .ok()
-            .and_then(|held| held.open.as_ref().map(|open| open.messages.clone()))
+            .and_then(|held| {
+                held.open
+                    .as_ref()
+                    .map(|open| open.messages.iter().filter(|message| !message.declined).cloned().collect())
+            })
             .unwrap_or_default()
+    }
+
+    /// Marks the question being asked as declined, so no later request sends it. Only while its
+    /// conversation is still the one being asked: a chat begun meanwhile is left alone.
+    fn declined(&self) {
+        let Ok(mut held) = self.held.lock() else {
+            return;
+        };
+        let asking = held.asking.clone();
+        let Some(open) = held.open.as_mut().filter(|open| asking.as_deref() == Some(open.id.as_str())) else {
+            return;
+        };
+        if let Some(question) = open.messages.iter_mut().rev().find(|message| message.role == "user") {
+            question.declined = true;
+        }
     }
 
     fn session(&self) -> Option<String> {
@@ -1809,8 +1830,7 @@ pub async fn asked(
                 answer
             })
         }
-        Wire::OpenAi => over_http(core, provider, &chat.context(), turn, answering.since, &core.halt).await,
-        Wire::Anthropic => Err(no_anthropic_wire()),
+        Wire::OpenAi | Wire::Anthropic => over_http(core, provider, &chat.context(), turn, answering.since, &core.halt).await,
     };
 
     match answer {
@@ -1871,13 +1891,12 @@ pub async fn redo(
                 .await
                 .map(|(answer, total)| (answer, Some(total)))
         }
-        Wire::OpenAi => {
+        Wire::OpenAi | Wire::Anthropic => {
             let turn = TurnOf { conversation: Some(id.clone()), effort: answering.effort };
             over_http(core, provider, &context, turn, answering.since, &core.halt)
                 .await
                 .map(|answer| (answer, None))
         }
-        Wire::Anthropic => Err(no_anthropic_wire()),
     };
 
     match answer {
@@ -1912,21 +1931,13 @@ pub async fn redo(
     }
 }
 
-/// Anthropic's own format is not written yet. Saying so is better than sending it a request shaped
-/// for somebody else and reporting whatever it says about that.
-fn no_anthropic_wire() -> String {
-    "Flashrail cannot speak to that one yet. Reach Anthropic through Claude \
-     Code, or through a gateway that speaks the common format."
-        .to_string()
-}
-
 /// Times and prices a turn once, whichever way it came, and decides who pays for it.
 fn settle_the_bill(core: &'static crate::core::Core, provider: &Provider, answer: &mut Answer, began: Instant) {
     answer.finished.duration_ms = began.elapsed().as_millis() as u64;
     price(
         &mut answer.finished,
         &provider.model,
-        super::provider::is_on_this_network(&provider.base_url),
+        super::catalog::Service::of(provider) == super::catalog::Service::Local,
     );
     answer.finished.billed = billed_of(core, provider, &answer.finished.model);
 }
@@ -1967,7 +1978,7 @@ fn say_why_it_stopped(core: &'static crate::core::Core) {
 /// question a launcher is asked has needed.
 const MOST_STEPS: usize = 6;
 
-/// Over HTTP, to anything speaking the common shape.
+/// Over HTTP, in whichever shape the provider speaks.
 ///
 /// A loop rather than one request, because a tool call is the model asking to
 /// be told something before it answers. Each round: ask, run whatever was
@@ -1987,7 +1998,6 @@ async fn over_http(
         .build()
         .map_err(|err| format!("could not prepare the request: {err}"))?;
 
-    let tools = super::tools::as_request();
     let instructions = core.prefs.inner.lock().await.ai.instructions.clone();
     let mut conversation = messages.to_vec();
     if !instructions.trim().is_empty() {
@@ -2034,7 +2044,7 @@ async fn over_http(
         finished.generating_ms += said.generating_ms;
     };
 
-    let local = super::provider::is_on_this_network(&provider.base_url);
+    let local = super::catalog::Service::of(provider) == super::catalog::Service::Local;
     let done = |telling: Telling, mut finished: Finished, stopped: bool| {
         if !local && finished.cost.is_none() {
             if let Some(usage) = finished.usage {
@@ -2070,11 +2080,15 @@ async fn over_http(
             });
             Err(refused.sentence)
         }
+        Err(super::openai::AskFailure::Declined(why)) => {
+            core.chat.declined();
+            Err(why)
+        }
         Err(super::openai::AskFailure::Other(why)) => Err(why),
     };
 
     for step in 0..MOST_STEPS {
-        let said = heard_back(sending.ask(&conversation, Some(&tools), &mut telling).await)?;
+        let said = heard_back(sending.ask(&conversation, super::asking::Offer::Tools, &mut telling).await)?;
 
         add_up(&mut finished, &said);
 
@@ -2091,7 +2105,7 @@ async fn over_http(
         // The turn back in full: what it said, then the calls it asked for.
         // Sending only the results earns a complaint about a tool message with
         // no call before it.
-        conversation.push(Message::calling(said.text.clone(), said.calls.clone()));
+        conversation.push(Message::calling(said.text.clone(), said.calls.clone()).replaying(said.replay.clone()));
 
         for call in &said.calls {
             if give_up() {
@@ -2132,7 +2146,7 @@ async fn over_http(
                 &mut telling,
                 Told::Used(Used {
                     id: call.id.clone(),
-                    ok: found.get("error").is_none(),
+                    ok: !super::tools::failed(&found),
                 }),
             );
 
@@ -2155,9 +2169,13 @@ async fn over_http(
         }
     }
 
-    // One more, with no tools, so a model that kept calling them still ends
-    // with words rather than with nothing.
-    let said = heard_back(sending.ask(&conversation, None, &mut telling).await)?;
+    if give_up() {
+        return Ok(done(telling, finished, true));
+    }
+
+    // One more, whose answer must be words, so a model that kept calling tools
+    // still ends with words rather than with nothing.
+    let said = heard_back(sending.ask(&conversation, super::asking::Offer::Withheld, &mut telling).await)?;
 
     add_up(&mut finished, &said);
 
@@ -2188,7 +2206,7 @@ impl Sending<'_> {
     async fn once(
         &self,
         messages: &[Message],
-        tools: Option<&serde_json::Value>,
+        offer: super::asking::Offer,
         effort: Option<Effort>,
         telling: &mut Telling,
     ) -> Result<super::openai::Said, super::openai::AskFailure> {
@@ -2197,11 +2215,11 @@ impl Sending<'_> {
         let shown = effort.or(self.levels.as_ref().and_then(|levels| levels.usual));
         let may_think = shown.is_some_and(|level| level != Effort::Off);
         let asked = Instant::now();
-        super::openai::ask_heard(
+        super::asking::ask_heard(
             self.client,
             self.provider,
             messages,
-            tools,
+            offer,
             effort.map(|level| (self.service, level)),
             (self.stop, self.since),
             |heard| match heard {
@@ -2223,14 +2241,14 @@ impl Sending<'_> {
     async fn ask(
         &mut self,
         messages: &[Message],
-        tools: Option<&serde_json::Value>,
+        offer: super::asking::Offer,
         telling: &mut Telling,
     ) -> Result<super::openai::Said, super::openai::AskFailure> {
         use super::openai::AskFailure;
 
-        let said = match (self.once(messages, tools, self.effort, telling).await, self.effort) {
+        let said = match (self.once(messages, offer, self.effort, telling).await, self.effort) {
             (Err(AskFailure::Refused(refused)), Some(level)) if refused.status == 400 && !self.accepted_with_effort => {
-                match self.once(messages, tools, None, telling).await {
+                match self.once(messages, offer, None, telling).await {
                     Ok(said) => {
                         if said.accepted {
                             self.effort = None;
@@ -3556,6 +3574,8 @@ mod tests {
                 tool_call_id: None,
                 attachments: Vec::new(),
                 parts: Vec::new(),
+                declined: false,
+                replay: Vec::new(),
             }
         }
 
@@ -3638,6 +3658,49 @@ mod tests {
             assert!(gone.body.is_empty());
             assert_eq!(gone.name, "screenshot.png");
             assert_eq!(gone.bytes, big, "the chip would show the wrong size");
+        }
+
+        /// A picture is counted as the file it was, so one at the size a picture
+        /// may be attached at stays with its question for the follow-up, though
+        /// its data URI is a third larger.
+        #[test]
+        fn a_picture_at_the_attach_limit_stays_with_its_question() {
+            let mut asked = said("user", "what is this");
+            asked.attachments.push(Attached {
+                name: "screenshot.png".to_string(),
+                kind: "image".to_string(),
+                body: "x".repeat(KEEP_ATTACHED_BYTES / 3 * 4 + 24),
+                bytes: KEEP_ATTACHED_BYTES,
+            });
+            let mut messages = vec![with_picture(1024), asked.clone(), said("assistant", "a screenshot")];
+
+            trim(&mut messages);
+
+            assert_eq!(messages[1], asked, "the picture asked about was dropped");
+            assert!(messages[0].attachments[0].body.is_empty(), "an older picture outlived the budget");
+        }
+
+        /// The question being asked keeps everything it was handed, past the
+        /// budget, until it is answered; then the budget applies to it too.
+        #[test]
+        fn the_question_being_asked_keeps_every_picture_until_it_is_answered() {
+            let mut asked = said("user", "compare these");
+            for name in ["left.png", "right.png"] {
+                let bytes = KEEP_ATTACHED_BYTES / 2 + KEEP_ATTACHED_BYTES / 4;
+                asked.attachments.push(Attached { name: name.to_string(), kind: "image".to_string(), body: "x".repeat(bytes), bytes });
+            }
+            let mut messages = vec![with_picture(1024), asked.clone()];
+
+            trim(&mut messages);
+
+            assert_eq!(messages[1], asked, "a picture of the question being asked was dropped");
+            assert!(messages[0].attachments[0].body.is_empty(), "an older picture outlived the budget");
+
+            messages.push(said("assistant", "the left one"));
+            trim(&mut messages);
+
+            assert!(!messages[1].attachments[0].body.is_empty());
+            assert!(messages[1].attachments[1].body.is_empty(), "an answered question kept more than the budget");
         }
 
         /// A short conversation is left exactly as it is.

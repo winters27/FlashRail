@@ -80,8 +80,8 @@ fn turn(role: &str, text: &str) -> (String, String) {
     (role.to_string(), text.to_string())
 }
 
-/// Nothing to ask is refused before anything is said; a provider whose shape
-/// is not written yet says so; an answer is said, counted and announced.
+/// Nothing to ask is refused before anything is said;
+/// an answer is said, counted and announced.
 #[test]
 fn ask() {
     let temp = crate::support::data_dir();
@@ -91,13 +91,6 @@ fn ask() {
         Err("there is nothing to ask".to_string())
     );
     assert!(said(core).is_empty());
-
-    let anthropic = Provider {
-        wire: Wire::Anthropic,
-        ..local(1)
-    };
-    let refused = block(core, chat::ask(core, &anthropic, None, "hello", Vec::new())).expect_err("refused");
-    assert!(refused.starts_with("Flashrail cannot speak to that one yet."), "{refused}");
 
     let (tx, rx) = std::sync::mpsc::channel();
     let tx = std::sync::Mutex::new(tx);

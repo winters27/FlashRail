@@ -6,7 +6,7 @@ use super::plans::{self, GoogleTier};
 use super::{model_key, words, Access, FreeScope, Group, KeyFacts, Listing, ModelOffer, Plan, Refused, Service, Tone, Verdict};
 use crate::ai::chat::Spent;
 use crate::ai::pricing::{self, Rate};
-use crate::ai::provider::{Provider, Wire};
+use crate::ai::provider::Provider;
 
 /// Everything `build` reads; `today` is handed in, never read from the clock here.
 pub struct OfferInputs<'a> {
@@ -89,7 +89,6 @@ fn rank(access: &Access) -> u8 {
         Access::NotOnPlan => 4,
         Access::Unchecked => 5,
         Access::Routed { .. } => 6,
-        Access::CantChat => 7,
         Access::Retired { .. } => 8,
     }
 }
@@ -146,9 +145,7 @@ pub fn build(inputs: &OfferInputs) -> Vec<ModelOffer> {
             let cost = rate.map(|rate| question_cost(rate, own));
 
             let retired = (service == Service::Google).then(|| plans::retired(&key, inputs.today)).flatten();
-            let (access, mut label, mut tone, mut detail) = if inputs.provider.wire == Wire::Anthropic {
-                (Access::CantChat, words::cant_chat(), Tone::Unavailable, String::new())
-            } else if let Some((since, _)) = retired {
+            let (access, mut label, mut tone, mut detail) = if let Some((since, _)) = retired {
                 (Access::Retired { since: since.to_string() }, words::retired(), Tone::Unavailable, String::new())
             } else if let Some(to) = routed_to {
                 let to_name = inputs
@@ -211,7 +208,7 @@ pub fn build(inputs: &OfferInputs) -> Vec<ModelOffer> {
             } else {
                 Group::Main
             };
-            let pickable = chat && !matches!(access, Access::CantChat | Access::Retired { .. });
+            let pickable = chat && !matches!(access, Access::Retired { .. });
             let ordered_cost = if matches!(access, Access::Paid) { cost.unwrap_or(f64::MAX) } else { 0.0 };
 
             Placed {
@@ -299,6 +296,22 @@ mod tests {
 
     fn with_plan(plan: Plan) -> KeyFacts {
         KeyFacts { plan, ..KeyFacts::default() }
+    }
+
+    #[test]
+    fn an_anthropic_key_offers_every_claude_model_and_suggests_sonnet_first() {
+        let provider = crate::ai::provider::KNOWN.iter().find(|known| known.id == "anthropic").expect("anthropic").provider();
+        let listing = Listing {
+            models: ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"].into_iter().map(chat).collect(),
+            ..Listing::default()
+        };
+        let offers = offers(Service::Anthropic, &provider, &listing, None);
+        assert_eq!(offers.len(), 3);
+        for offer in &offers {
+            assert!(offer.pickable, "{}", offer.id);
+            assert_eq!(offer.access, Access::Paid, "{}", offer.id);
+        }
+        assert_eq!(suggest(&offers, Service::Anthropic).map(|offer| offer.id.as_str()), Some("claude-sonnet-5-5"));
     }
 
     #[test]

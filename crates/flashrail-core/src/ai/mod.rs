@@ -10,7 +10,9 @@
 //! per service.
 
 pub mod acting;
+pub mod anthropic;
 pub mod approval;
+pub mod asking;
 pub mod catalog;
 pub mod chat;
 pub mod claude_code;

@@ -121,7 +121,7 @@ fn card(id: &str, service: Service, offers: Vec<ModelOffer>, plan: Option<Plan>)
         service,
         name: service.name().to_string(),
         place: words::key_ending("kkkk"),
-        status: words::status(Some(Verdict::Accepted), true),
+        status: words::status(Some(Verdict::Accepted)),
         status_tone: Tone::Neutral,
         verdict_words: String::new(),
         plan: plan.map(|plan| words::plan_line(plan, false)),

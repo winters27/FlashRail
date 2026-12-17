@@ -68,9 +68,6 @@ fn health_of(inputs: &HealthInputs, target: Option<&Target>) -> (Health, Option<
         return (Health::KeyRemoved, None);
     };
     let service = Service::of(provider);
-    if provider.wire == crate::ai::provider::Wire::Anthropic {
-        return (Health::CantChat, None);
-    }
 
     let key = model_key(&target.model);
     let facts = facts_for(inputs, provider);
@@ -254,7 +251,6 @@ fn fixes(inputs: &HealthInputs, health: Health, target: Option<&Target>, scoped:
             Some(add_a_key()),
         ],
         Health::KeyRemoved => vec![continue_fix(suggestion(inputs, &everyone, None, false), scoped), Some(add_a_key())],
-        Health::CantChat => vec![continue_fix(suggestion(inputs, &others, None, false), scoped), Some(add_a_key())],
         Health::KeyRejected => vec![
             Some(Fix { label: words::check_key(), action: FixAction::OpenSettings { section: settings_key(own_id) } }),
             continue_fix(suggestion(inputs, &others, None, false), scoped),
@@ -297,7 +293,7 @@ fn standing_of(inputs: &HealthInputs, target: Option<&Target>) -> Standing {
         word: words::health_word(health, &name),
         sentence: words::health_sentence(health, service, &name, &back_at, scoped),
         fixes: fixes(inputs, health, target, scoped),
-        blocks_send: matches!(health, Health::NoKey | Health::KeyRemoved | Health::CantChat),
+        blocks_send: matches!(health, Health::NoKey | Health::KeyRemoved),
         learned_at,
     }
 }
@@ -492,8 +488,8 @@ mod tests {
         let mut claude = Case::new(Some(("anthropic", "claude-opus-5-5")));
         claude.providers.push(anthropic());
         let said = claude.standing();
-        assert_eq!((said.health, said.word.as_str()), (Health::CantChat, "Can't chat yet"));
-        assert_eq!(said.fixes[0].action, switch("google", "gemini-3.8-flash"));
+        assert_eq!(said.health, Health::Works);
+        assert!(said.fixes.is_empty() && !said.blocks_send);
 
         let said = Case::new(Some(("google", "gemini-3.8-flash")))
             .facts("google", |facts| facts.verdict = Some(Verdict::NotAccepted))
@@ -572,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn only_no_key_a_removed_key_or_anthropic_blocks() {
+    fn only_no_key_or_a_removed_key_blocks() {
         let mut empty = Case::new(None);
         empty.providers.clear();
         let mut claude = Case::new(Some(("anthropic", "claude-opus-5-5")));
@@ -590,7 +586,7 @@ mod tests {
         ];
         for case in cases {
             let said = case.standing();
-            let blocks = matches!(said.health, Health::NoKey | Health::KeyRemoved | Health::CantChat);
+            let blocks = matches!(said.health, Health::NoKey | Health::KeyRemoved);
             assert_eq!(said.blocks_send, blocks, "{:?}", said.health);
         }
     }
@@ -676,7 +672,7 @@ mod tests {
 
         let mut claude = Case::new(Some(("anthropic", "claude-opus-5-5")));
         claude.providers.push(anthropic());
-        assert_eq!(claude.standing().health, Health::CantChat);
+        assert_eq!(claude.standing().health, Health::Works);
     }
 
     #[test]

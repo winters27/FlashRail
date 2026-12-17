@@ -98,11 +98,12 @@ pub const OPENAI_NOT_CHAT: &[&str] = &[
     "codex",
 ];
 
-/// Suggested first, per service: https://aistudio.google.com/docs/models
+/// Suggested first, per service: https://aistudio.google.com/docs/models, https://platform.claude.com/docs/en/about-claude/models/overview
 pub const RECOMMENDED_CHECKED: &str = "2026-12-16";
 /// The models suggested first, in order, per service.
 pub const RECOMMENDED: &[(Service, &[&str])] = &[
     (Service::Google, &["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen"]),
+    (Service::Anthropic, &["claude-sonnet-5-5", "claude-haiku-5-5"]),
     (Service::OpenAi, &["gpt-6.1-terra", "gpt-6-luna", "gpt-5.4-mini"]),
     (Service::Xai, &["grok-4.3", "grok-4.7"]),
     (Service::OpenRouter, &["google/gemma-4-31b-it:free", "google/gemini-3.8-flash"]),
