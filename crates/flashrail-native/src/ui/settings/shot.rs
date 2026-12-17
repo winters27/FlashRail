@@ -24,8 +24,9 @@ use flashrail_core::preferences::{Appearance, Theme};
 use flashrail_core::presenter::Look;
 use flashrail_core::quicklinks::store::Quicklink;
 use flashrail_core::snippets::store::Snippet;
+use flashrail_core::status::Trouble;
 use flashrail_core::update::{Progress as UpdateProgress, UpdateState};
-use gpui_kit::{App, AsyncApp};
+use gpui_kit::{App, AsyncApp, Context};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
@@ -607,7 +608,331 @@ const SHOTS: &[ShotSpec] = &[
         anchor: None,
         screenshot_more_open: false,
     },
+    notices(
+        "20q_welcome_failed_dark",
+        PanelId::General,
+        Theme::Spectral,
+        None,
+    ),
+    notices(
+        "21_notice_top_dark",
+        PanelId::General,
+        Theme::Spectral,
+        None,
+    ),
+    notices(
+        "21_notice_general_dark",
+        PanelId::General,
+        Theme::Spectral,
+        Some(RowAnchor::GeneralImport),
+    ),
+    notices(
+        "21_notice_shortcuts_dark",
+        PanelId::Shortcuts,
+        Theme::Spectral,
+        Some(RowAnchor::ShortcutsCustomLayouts),
+    ),
+    notices(
+        "21_notice_widgets_dark",
+        PanelId::Widgets,
+        Theme::Spectral,
+        Some(RowAnchor::WidgetsWeatherPlace),
+    ),
+    notices(
+        "21_notice_files_dark",
+        PanelId::Files,
+        Theme::Spectral,
+        Some(RowAnchor::FilesOnlyIn),
+    ),
+    notices(
+        "21_notice_websearch_dark",
+        PanelId::WebSearch,
+        Theme::Spectral,
+        Some(RowAnchor::WebSearchFallbacks),
+    ),
+    notices(
+        "21_notice_clipboard_dark",
+        PanelId::Clipboard,
+        Theme::Spectral,
+        Some(RowAnchor::ClipboardClear),
+    ),
+    notices(
+        "21_notice_snippets_dark",
+        PanelId::Snippets,
+        Theme::Spectral,
+        Some(RowAnchor::SnippetsAdd),
+    ),
+    notices(
+        "21_notice_quicklinks_dark",
+        PanelId::Quicklinks,
+        Theme::Spectral,
+        Some(RowAnchor::QuicklinksAdd),
+    ),
+    notices(
+        "21_notice_screenshot_dark",
+        PanelId::Screenshot,
+        Theme::Spectral,
+        Some(RowAnchor::ScreenshotRecordFormat),
+    ),
+    notices("21_notice_ai_dark", PanelId::Ai, Theme::Spectral, None),
+    notices(
+        "21_notice_dictation_dark",
+        PanelId::Dictation,
+        Theme::Spectral,
+        Some(RowAnchor::DictationSpeechModel),
+    ),
+    notices("21_notice_tts_dark", PanelId::Tts, Theme::Spectral, None),
+    notices(
+        "21_notice_extensions_dark",
+        PanelId::Extensions,
+        Theme::Spectral,
+        Some(RowAnchor::ExtensionsInstalled),
+    ),
+    notices(
+        "21_notice_scripts_dark",
+        PanelId::Scripts,
+        Theme::Spectral,
+        Some(RowAnchor::ScriptsElevated),
+    ),
+    notices(
+        "21_notice_mcp_dark",
+        PanelId::Mcp,
+        Theme::Spectral,
+        Some(RowAnchor::McpServers),
+    ),
+    notices(
+        "21_notice_automations_dark",
+        PanelId::Automations,
+        Theme::Spectral,
+        Some(RowAnchor::AutomationsTriggers),
+    ),
+    notices(
+        "21_notice_advanced_dark",
+        PanelId::Advanced,
+        Theme::Spectral,
+        Some(RowAnchor::AdvancedExportDiagnostics),
+    ),
+    notices(
+        "21_notice_about_dark",
+        PanelId::About,
+        Theme::Spectral,
+        Some(RowAnchor::AboutUpdates),
+    ),
+    notices(
+        "20r_welcome_failed_light",
+        PanelId::General,
+        Theme::FrostLight,
+        None,
+    ),
+    notices(
+        "21_notice_top_light",
+        PanelId::General,
+        Theme::FrostLight,
+        None,
+    ),
+    notices(
+        "21_notice_general_light",
+        PanelId::General,
+        Theme::FrostLight,
+        Some(RowAnchor::GeneralImport),
+    ),
+    notices(
+        "21_notice_shortcuts_light",
+        PanelId::Shortcuts,
+        Theme::FrostLight,
+        Some(RowAnchor::ShortcutsCustomLayouts),
+    ),
+    notices(
+        "21_notice_widgets_light",
+        PanelId::Widgets,
+        Theme::FrostLight,
+        Some(RowAnchor::WidgetsWeatherPlace),
+    ),
+    notices(
+        "21_notice_files_light",
+        PanelId::Files,
+        Theme::FrostLight,
+        Some(RowAnchor::FilesOnlyIn),
+    ),
+    notices(
+        "21_notice_websearch_light",
+        PanelId::WebSearch,
+        Theme::FrostLight,
+        Some(RowAnchor::WebSearchFallbacks),
+    ),
+    notices(
+        "21_notice_clipboard_light",
+        PanelId::Clipboard,
+        Theme::FrostLight,
+        Some(RowAnchor::ClipboardClear),
+    ),
+    notices(
+        "21_notice_snippets_light",
+        PanelId::Snippets,
+        Theme::FrostLight,
+        Some(RowAnchor::SnippetsAdd),
+    ),
+    notices(
+        "21_notice_quicklinks_light",
+        PanelId::Quicklinks,
+        Theme::FrostLight,
+        Some(RowAnchor::QuicklinksAdd),
+    ),
+    notices(
+        "21_notice_screenshot_light",
+        PanelId::Screenshot,
+        Theme::FrostLight,
+        Some(RowAnchor::ScreenshotRecordFormat),
+    ),
+    notices("21_notice_ai_light", PanelId::Ai, Theme::FrostLight, None),
+    notices(
+        "21_notice_dictation_light",
+        PanelId::Dictation,
+        Theme::FrostLight,
+        Some(RowAnchor::DictationSpeechModel),
+    ),
+    notices("21_notice_tts_light", PanelId::Tts, Theme::FrostLight, None),
+    notices(
+        "21_notice_extensions_light",
+        PanelId::Extensions,
+        Theme::FrostLight,
+        Some(RowAnchor::ExtensionsInstalled),
+    ),
+    notices(
+        "21_notice_scripts_light",
+        PanelId::Scripts,
+        Theme::FrostLight,
+        Some(RowAnchor::ScriptsElevated),
+    ),
+    notices(
+        "21_notice_mcp_light",
+        PanelId::Mcp,
+        Theme::FrostLight,
+        Some(RowAnchor::McpServers),
+    ),
+    notices(
+        "21_notice_automations_light",
+        PanelId::Automations,
+        Theme::FrostLight,
+        Some(RowAnchor::AutomationsTriggers),
+    ),
+    notices(
+        "21_notice_advanced_light",
+        PanelId::Advanced,
+        Theme::FrostLight,
+        Some(RowAnchor::AdvancedExportDiagnostics),
+    ),
+    notices(
+        "21_notice_about_light",
+        PanelId::About,
+        Theme::FrostLight,
+        Some(RowAnchor::AboutUpdates),
+    ),
 ];
+
+/// A capture of `panel` in `theme` with its notices showing ([`show_notices`]), tall enough and
+/// scrolled to `anchor` so they are in view.
+const fn notices(
+    name: &'static str,
+    panel: PanelId,
+    theme: Theme,
+    anchor: Option<RowAnchor>,
+) -> ShotSpec {
+    ShotSpec {
+        name,
+        panel,
+        theme,
+        width: 1040,
+        height: 1040,
+        drawer_open: false,
+        search_query: None,
+        focus_panel_control: None,
+        anchor,
+        screenshot_more_open: false,
+    }
+}
+
+/// The notices the capture `shot` shows, and none for any other: a failed save and a standing
+/// trouble above the page (`_top_`), a failed save on the welcome (`_failed_`), or every error and
+/// note `panel` can show (`21_notice_`), each worded as the page words it.
+fn show_notices(
+    view: &mut SettingsView,
+    shot: &str,
+    panel: PanelId,
+    cx: &mut Context<SettingsView>,
+) {
+    let top = shot.contains("_top_");
+    view.save_error = (top || shot.contains("_failed_"))
+        .then(|| "Could not save settings: the settings file is read-only.".into());
+    let troubles = if top {
+        vec![Trouble {
+            id: "dictation-hook".into(),
+            message: "The dictation shortcut could not be armed: another app holds Ctrl+Win."
+                .into(),
+            section: Some("dictation".into()),
+        }]
+    } else {
+        Vec::new()
+    };
+    view.apply_troubles(troubles, cx);
+    let page_shot = shot.starts_with("21_notice_");
+    if page_shot {
+        view.onboarding = None;
+    }
+    let shown = page_shot && !top;
+    view.screenshot_recording_active = shown && panel == PanelId::Screenshot;
+    if !shown {
+        return;
+    }
+    let p = &mut view.panels;
+    match panel {
+        PanelId::General => {
+            p.transfer_error =
+                Some("Import failed: the file is not a FlashRail settings export.".into());
+        }
+        PanelId::Shortcuts => p.layout_error = Some("Width must be at least 5%.".into()),
+        PanelId::Widgets => {
+            p.weather_error = Some("Could not find that place. Try a nearby city.".into());
+        }
+        PanelId::Files => p.files_note = Some("Drive update failed: drive D: is not ready.".into()),
+        PanelId::WebSearch => {
+            p.fallback_error = Some("Enter a name for the custom search.".into());
+        }
+        PanelId::Clipboard => p.clipboard_note = Some("Removed 214 clipboard entries.".into()),
+        PanelId::Snippets => {
+            p.snippet_error = Some("Enter snippet text to expand.".into());
+            p.snippet_note = Some("Snippet saved.".into());
+        }
+        PanelId::Quicklinks => {
+            p.quicklink_error = Some("Enter a URL, folder path, or deep link.".into());
+            p.quicklink_note = Some("Quicklink saved.".into());
+        }
+        PanelId::Ai => {
+            p.ai_error = Some("Could not list models: the key was refused (401).".into());
+        }
+        PanelId::Dictation => {
+            p.dictation_error = Some("The download stopped: the connection was reset.".into());
+        }
+        PanelId::Tts => p.tts_error = Some("Could not reach the voice service.".into()),
+        PanelId::Extensions => {
+            p.ext_error = Some("Install failed: the package is not a Raycast extension.".into());
+            p.ext_note = Some("Installed Speedtest.".into());
+        }
+        PanelId::Mcp => p.mcp_error = Some("A server named \"github\" already exists.".into()),
+        PanelId::Automations => {
+            p.auto_error = Some("Enter a valid 24-hour time (00-23 : 00-59).".into());
+            p.auto_note = Some("Trigger removed.".into());
+        }
+        PanelId::Advanced => {
+            p.adv_error = Some("Could not export diagnostics: the folder is not writable.".into());
+            p.adv_note = Some("Index rebuild started.".into());
+        }
+        PanelId::About => {
+            p.about_error = Some("Could not check for updates: the server did not answer.".into());
+        }
+        _ => {}
+    }
+}
 
 /// The step of the welcome a capture shows, when it shows one.
 fn welcome_step(shot: &str) -> Option<Step> {
@@ -791,6 +1116,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                                 };
                                 view.update_prefs(|p| p.widgets.set_row(row), cx);
                             }
+                            show_notices(view, shot_name, target_panel, cx);
                             view.panels.dictation_install = shot_name
                                 .starts_with("08d_dictation_installing")
                                 .then(installing_preview);

@@ -23,7 +23,9 @@ use gpui_kit::{
     SharedString, Window,
 };
 
+use crate::ui::extension::icon::render_phosphor_mark;
 use crate::ui::guard::guard;
+use crate::ui::icons::Icons;
 use crate::ui::settings::search::{PanelId, RowAnchor};
 use crate::ui::settings::tokens::{
     SettingsTokens, CONTROL_HEIGHT, CONTROL_HEIGHT_COMPACT, KEYCAP_RADIUS, POPOVER_RADIUS,
@@ -2426,25 +2428,58 @@ pub fn confirm_button(
         })
 }
 
-/// `TroubleBanner` primitive: calm Spectral notice band showing active
-/// `status::Trouble` items with direct `"Go to <Panel>"` deep-link buttons.
+/// The side of a notice's glyph.
+const NOTICE_GLYPH: f32 = 14.0;
+
+thread_local! {
+    static NOTICE_MARKS: RefCell<Icons> = RefCell::new(Icons::default());
+}
+
+/// The quiet well every notice stands on: the disclosure surface, a step off the section or page
+/// around it, with the section's 1 px edge. Its glyph and inks say what kind of notice it is.
+fn notice_well(tokens: &SettingsTokens) -> Div {
+    div()
+        .w_full()
+        .rounded(px(CONTROL_RADIUS + 2.0))
+        .bg(tokens.disclosure_bg)
+        .border_1()
+        .border_color(tokens.section_border)
+}
+
+/// A notice's Phosphor `mark` in the secondary ink, centred on a first line `line` px tall.
+fn notice_glyph(mark: &str, line: f32, tokens: &SettingsTokens, probe: &'static str) -> Div {
+    let glyph = NOTICE_MARKS.with(|icons| {
+        render_phosphor_mark(
+            mark,
+            NOTICE_GLYPH,
+            tokens.text_secondary,
+            tokens.light,
+            &mut icons.borrow_mut(),
+        )
+    });
+    div()
+        .debug_selector(move || probe.to_string())
+        .flex_none()
+        .size(px(NOTICE_GLYPH))
+        .mt(px((line - NOTICE_GLYPH) / 2.0))
+        .children(glyph)
+}
+
+/// `TroubleBanner` primitive: the active `status::Trouble` items in one quiet well, each with
+/// the warning glyph and a `"Go to <Panel>"` button to the page that fixes it.
 pub fn trouble_banner(
     troubles: &[Trouble],
     active: PanelId,
     tokens: &SettingsTokens,
     on_jump: impl Fn(PanelId, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Div> {
+    const LINE: f32 = 18.0;
     if troubles.is_empty() {
         return None;
     }
-    let mut band = div()
-        .w_full()
+    let mut band = notice_well(tokens)
+        .debug_selector(|| "settings-trouble".to_string())
         .mb(px(16.0))
-        .rounded(px(CONTROL_RADIUS + 2.0))
-        .bg(tokens.danger_fill)
-        .border_1()
-        .border_color(tokens.danger_border)
-        .overflow_hidden()
         .flex()
         .flex_col();
 
@@ -2458,100 +2493,105 @@ pub fn trouble_banner(
         band = band.child(
             div()
                 .w_full()
+                .px(px(12.0))
+                .py(px(10.0))
                 .flex()
                 .items_center()
+                .justify_between()
+                .gap(px(12.0))
                 .when(idx > 0, |this| {
-                    this.border_t_1().border_color(tokens.danger_border)
+                    this.border_t_1().border_color(tokens.row_hairline)
                 })
-                .child(div().w(px(3.0)).self_stretch().bg(tokens.danger_accent))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .px(px(12.0))
-                        .py(px(10.0))
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
+                        .items_start()
+                        .gap(px(8.0))
+                        .child(notice_glyph(
+                            "warning",
+                            LINE,
+                            tokens,
+                            "settings-trouble-glyph",
+                        ))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .text_size(px(12.5))
-                                .line_height(px(18.0))
-                                .text_color(tokens.danger_text)
+                                .line_height(px(LINE))
+                                .text_color(tokens.text_primary)
                                 .child(trouble.message.clone()),
-                        )
-                        .when_some(target, |this, panel| {
-                            this.child(
-                                div()
-                                    .id(("settings-trouble-jump", idx))
-                                    .flex_none()
-                                    .h(px(26.0))
-                                    .px(px(10.0))
-                                    .rounded(px(CONTROL_RADIUS))
-                                    .bg(tokens.control_bg)
-                                    .border_1()
-                                    .border_color(tokens.danger_border)
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(tokens.text_primary)
-                                    .on_click(move |_: &ClickEvent, window, cx| {
-                                        guard("settings trouble deep link", || {
-                                            jump(panel, window, cx)
-                                        })
-                                    })
-                                    .child(format!("Go to {}", panel.label())),
-                            )
-                        }),
-                ),
+                        ),
+                )
+                .when_some(target, |this, panel| {
+                    this.child(
+                        div()
+                            .id(("settings-trouble-jump", idx))
+                            .flex_none()
+                            .h(px(CONTROL_HEIGHT_COMPACT))
+                            .px(px(9.0))
+                            .rounded(px(CONTROL_RADIUS))
+                            .bg(tokens.control_bg)
+                            .border_1()
+                            .border_color(tokens.control_border)
+                            .shadow(vec![top_bevel_shadow(tokens.top_bevel)])
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens.text_primary)
+                            .on_click(move |_: &ClickEvent, window, cx| {
+                                guard("settings trouble deep link", || jump(panel, window, cx))
+                            })
+                            .child(format!("Go to {}", panel.label())),
+                    )
+                }),
         );
     }
     Some(band)
 }
 
-/// Quiet inline notice banner for status or warning messages inside panels.
+/// A notice inside a panel, in one quiet well: a fault to put right (`is_error`) carries the
+/// warning glyph and its words in the primary ink; a note to read carries the info glyph and its
+/// words a step quieter.
 pub fn notice_banner(
     message: impl Into<SharedString>,
     is_error: bool,
     tokens: &SettingsTokens,
 ) -> Div {
-    let (bg, border, accent, ink) = if is_error {
+    const LINE: f32 = 16.0;
+    let (probe, glyph_probe, mark, ink) = if is_error {
         (
-            tokens.danger_fill,
-            tokens.danger_border,
-            tokens.danger_accent,
-            tokens.danger_text,
+            "settings-notice-error",
+            "settings-notice-error-glyph",
+            "warning",
+            tokens.text_primary,
         )
     } else {
         (
-            tokens.warning_fill,
-            tokens.control_border,
-            tokens.warning_accent,
-            tokens.warning_text,
+            "settings-notice-info",
+            "settings-notice-info-glyph",
+            "info",
+            tokens.text_secondary,
         )
     };
-    div()
-        .w_full()
-        .rounded(px(CONTROL_RADIUS + 2.0))
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .overflow_hidden()
+    notice_well(tokens)
+        .debug_selector(move || probe.to_string())
+        .px(px(10.0))
+        .py(px(8.0))
         .flex()
-        .items_center()
-        .child(div().w(px(3.0)).self_stretch().bg(accent))
+        .items_start()
+        .gap(px(8.0))
+        .child(notice_glyph(mark, LINE, tokens, glyph_probe))
         .child(
             div()
                 .flex_1()
-                .px(px(10.0))
-                .py(px(7.0))
+                .min_w_0()
                 .text_size(px(12.0))
-                .line_height(px(16.0))
+                .line_height(px(LINE))
                 .text_color(ink)
                 .child(message.into()),
         )

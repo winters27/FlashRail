@@ -31,6 +31,7 @@ mod route;
 mod scrollbar;
 mod settings_advanced_panels;
 mod settings_core_panels;
+mod settings_notice;
 mod settings_productivity_panels;
 mod settings_shell;
 mod settings_welcome;

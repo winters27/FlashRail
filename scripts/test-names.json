@@ -8786,6 +8786,8 @@
         "settings_core_panels::w92_files_d332_skips_and_drive_index_folder_persist",
         "settings_core_panels::w92_general_hotkey_recording_and_d293_windows_key_flip_persist",
         "settings_core_panels::w92_shortcuts_select_and_websearch_deep_jump_and_validation",
+        "settings_notice::a_notice_in_the_dark_theme_is_a_quiet_well_with_a_glyph_and_no_bar_down_its_side",
+        "settings_notice::a_notice_in_the_light_theme_is_a_quiet_well_with_a_glyph_and_no_bar_down_its_side",
         "settings_productivity_panels::a_full_row_takes_no_more_widgets",
         "settings_productivity_panels::a_press_in_the_gallery_puts_a_widget_in_the_row_and_another_takes_it_out",
         "settings_productivity_panels::a_search_engines_switch_offers_it_and_its_knob_glides",
