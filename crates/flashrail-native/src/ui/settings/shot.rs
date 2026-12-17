@@ -1361,7 +1361,7 @@ fn preview_card(
         service,
         name: service.name().to_string(),
         place,
-        status: words::status(Some(Verdict::Accepted), service.can_chat()),
+        status: words::status(Some(Verdict::Accepted)),
         status_tone: Tone::Neutral,
         verdict_words: String::new(),
         plan: plan.map(|plan| words::plan_line(plan, false)),

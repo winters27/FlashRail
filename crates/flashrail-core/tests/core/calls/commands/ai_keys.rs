@@ -345,32 +345,31 @@ fn removing_the_default_picks_the_suggestion() {
 }
 
 #[test]
-fn anthropic_never_becomes_the_default() {
-    let anthropic_models = r#"{"data":[{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5"}],"has_more":false}"#;
+fn an_anthropic_key_becomes_the_default_like_any_other() {
+    let anthropic_models = r#"{"data":[{"id":"claude-sonnet-5-5","display_name":"Claude Sonnet 5.5"},{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5"}],"has_more":false}"#;
+
+    let (_temp, core) = fresh();
+    let (_, served) = stand_in(core, Service::Anthropic, vec![json_ok(anthropic_models)]);
+    let check = add(core, &anthropic_key('b'));
+    served.join().expect("served");
+    assert!(check.saved);
+    assert!(check.words.ends_with("Max, Ultra and Team plans include monthly API credits to claim."), "{}", check.words);
+    assert!(check.buttons.contains(&KeyButton::OpenChat));
+    assert_eq!(ai_settings(core).provider, "anthropic");
+    let offers = &check.offers;
+    assert!(offers.iter().all(|offer| offer.pickable), "{offers:?}");
+    assert_eq!(ai_settings(core).providers[0].model, "claude-sonnet-5-5");
 
     let (_temp, core) = fresh();
     let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models())]);
     assert!(add(core, &google_key('g')).saved);
     served.join().expect("served");
     let (_, served) = stand_in(core, Service::Anthropic, vec![json_ok(anthropic_models)]);
-    let check = add(core, &anthropic_key('a'));
+    assert!(add(core, &anthropic_key('a')).saved);
     served.join().expect("served");
-    assert!(check.saved);
-    assert!(check.words.ends_with("FlashRail can't chat with Anthropic keys yet."), "{}", check.words);
-    assert!(!check.buttons.contains(&KeyButton::OpenChat));
-    assert_eq!(ai_settings(core).provider, "google");
-    assert!(block(core, ai::ai_set_default(core, "anthropic".into(), "claude-opus-5-5".into())).is_err());
-    assert_eq!(ai_settings(core).provider, "google");
-
-    let (_temp, core) = fresh();
-    let (_, served) = stand_in(core, Service::Anthropic, vec![json_ok(anthropic_models)]);
-    assert!(add(core, &anthropic_key('b')).saved);
-    served.join().expect("served");
-    assert_ne!(ai_settings(core).provider, "anthropic");
-    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models())]);
-    assert!(add(core, &google_key('h')).saved);
-    served.join().expect("served");
-    assert_eq!(ai_settings(core).provider, "google");
+    assert_eq!(ai_settings(core).provider, "google", "a second key does not take over new chats");
+    assert_eq!(block(core, ai::ai_set_default(core, "anthropic".into(), "claude-haiku-5-5".into())), Ok(()));
+    assert_eq!(ai_settings(core).provider, "anthropic");
 }
 
 #[test]

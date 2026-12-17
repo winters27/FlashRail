@@ -1071,7 +1071,7 @@ fn shot_standing(health: Health, model: &str, default: bool) -> Standing {
         word: words::health_word(health, model),
         sentence: words::health_sentence(health, Service::Google, model, "4 PM", default),
         fixes,
-        blocks_send: matches!(health, Health::NoKey | Health::KeyRemoved | Health::CantChat),
+        blocks_send: matches!(health, Health::NoKey | Health::KeyRemoved),
         learned_at: None,
     }
 }

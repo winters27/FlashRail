@@ -42,10 +42,6 @@ fn preset(service: Service) -> Provider {
         .unwrap_or_default()
 }
 
-fn can_chat(provider: &Provider) -> bool {
-    provider.wire != Wire::Anthropic
-}
-
 fn fingerprint_of(provider: &Provider) -> String {
     let key = provider.api_key.trim();
     if key.is_empty() {
@@ -156,7 +152,7 @@ fn refused_words(service: Service, verdict: Verdict, refusal: Option<&Refusal>) 
 
 fn buttons(verdict: Verdict, service: Service, guessed_openai: bool) -> Vec<KeyButton> {
     match verdict {
-        Verdict::Accepted | Verdict::AcceptedUnlisted if service.can_chat() => vec![KeyButton::OpenChat],
+        Verdict::Accepted | Verdict::AcceptedUnlisted => vec![KeyButton::OpenChat],
         Verdict::Unreachable if service.takes_key() => vec![KeyButton::CheckAgain, KeyButton::SaveAnyway],
         Verdict::NotAccepted if guessed_openai => vec![KeyButton::CheckAgain, KeyButton::ChooseService],
         Verdict::NotAccepted
@@ -219,13 +215,13 @@ async fn save_provider(core: &'static Core, service: Service, generation: u64, n
             stale = true;
             return;
         }
-        let before = chosen(&prefs.ai).filter(can_chat);
+        let before = chosen(&prefs.ai);
         let ai = &mut prefs.ai;
         match ai.providers.iter_mut().find(|held| held.id == new.id) {
             Some(held) => *held = new.clone(),
             None => ai.providers.push(new.clone()),
         }
-        let takes = can_chat(&new) && (take_default || before.is_none());
+        let takes = take_default || before.is_none();
         match before {
             _ if takes => ai.provider = new.id.clone(),
             Some(before) => ai.provider = before.id,
@@ -334,12 +330,11 @@ async fn save_checked(core: &'static Core, check: KeyCheck, saving: Saving) -> K
     }
 }
 
-const FAILING_DEFAULT: [Health; 7] = [
+const FAILING_DEFAULT: [Health; 6] = [
     Health::KeyRejected,
     Health::NoCredit,
     Health::SpendLimit,
     Health::KeyRemoved,
-    Health::CantChat,
     Health::Retired,
     Health::NotFound,
 ];
@@ -503,7 +498,7 @@ pub async fn add_key_unchecked(core: &'static Core, text: String, service: Optio
 
     KeyCheck {
         verdict: Verdict::NotCheckedYet,
-        words: words::status(Some(Verdict::NotCheckedYet), service.can_chat()),
+        words: words::status(Some(Verdict::NotCheckedYet)),
         saved: true,
         provider_id: Some(provider_id),
         buttons: vec![KeyButton::CheckAgain],
@@ -612,7 +607,7 @@ pub async fn add_local(core: &'static Core, service: Service) -> KeyCheck {
 }
 
 fn suggestion(providers: &[Provider], facts: &BTreeMap<String, KeyFacts>, usage: &[Usage]) -> Option<(String, ModelOffer)> {
-    providers.iter().filter(|provider| can_chat(provider)).find_map(|provider| {
+    providers.iter().find_map(|provider| {
         let held = facts.get(&provider.id);
         let listing = listing_for(provider, held)?;
         let offers = offers_for(provider, held, &listing, usage);
@@ -647,8 +642,7 @@ pub async fn remove_key(core: &'static Core, provider_id: &str) -> Result<String
                 let first = prefs
                     .ai
                     .providers
-                    .iter()
-                    .find(|held| can_chat(held))
+                    .first()
                     .map(|held| (held.id.clone(), model_name(held, facts.get(&held.id))));
                 match first {
                     Some((id, name)) => {
@@ -678,7 +672,6 @@ pub async fn set_default(core: &'static Core, provider_id: &str, model: &str) ->
     crate::commands::settings::change_preferences(core, |prefs| {
         match prefs.ai.providers.iter_mut().find(|held| held.id == provider_id) {
             None => refused = Some(GONE.to_string()),
-            Some(held) if !can_chat(&*held) => refused = Some(words::cant_chat()),
             Some(held) => {
                 if !model.trim().is_empty() {
                     held.model = model.trim().to_string();
@@ -742,15 +735,12 @@ fn card_of(provider: &Provider, facts: Option<&KeyFacts>, usage: &[Usage], verdi
     let service = Service::of(provider);
     let own = own_facts(provider, facts);
     let verdict = own.and_then(|facts| facts.verdict);
-    let chats = can_chat(provider);
     let place = match service {
         Service::ClaudeCode => words::place_claude_code(),
         Service::Local => words::place_local(on_this_pc(&provider.base_url)),
         _ => words::key_ending(&tail_of(provider)),
     };
-    let status_tone = if !chats {
-        Tone::Unavailable
-    } else if matches!(verdict, Some(Verdict::NotAccepted | Verdict::NoCredit | Verdict::SpendLimit)) {
+    let status_tone = if matches!(verdict, Some(Verdict::NotAccepted | Verdict::NoCredit | Verdict::SpendLimit)) {
         Tone::Caution
     } else {
         Tone::Neutral
@@ -774,7 +764,7 @@ fn card_of(provider: &Provider, facts: Option<&KeyFacts>, usage: &[Usage], verdi
         service,
         name: if provider.name.trim().is_empty() { service.name().to_string() } else { provider.name.clone() },
         place,
-        status: words::status(verdict, chats),
+        status: words::status(verdict),
         status_tone,
         verdict_words,
         plan: (service == Service::Google)
@@ -881,7 +871,7 @@ pub async fn choices(core: &'static Core, conversation: Option<String>) -> Choic
                 provider_id: provider.id.clone(),
                 name: if provider.name.trim().is_empty() { Service::of(provider).name().to_string() } else { provider.name.clone() },
                 tail: if Service::of(provider).takes_key() { tail_of(provider) } else { String::new() },
-                status: words::status(own_facts(provider, held).and_then(|facts| facts.verdict), can_chat(provider)),
+                status: words::status(own_facts(provider, held).and_then(|facts| facts.verdict)),
                 offers,
             }
         })

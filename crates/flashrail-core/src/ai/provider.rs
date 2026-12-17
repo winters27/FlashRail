@@ -124,7 +124,7 @@ pub const KNOWN: &[Known] = &[
         name: "Anthropic",
         wire: Wire::Anthropic,
         base_url: "https://api.anthropic.com",
-        model: "claude-sonnet-5",
+        model: "claude-sonnet-5-5",
         needs_key: true,
         note: "A console key. A Claude subscription cannot be used here, as their terms \n               do not allow it.",
     },

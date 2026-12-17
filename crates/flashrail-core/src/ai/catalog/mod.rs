@@ -88,11 +88,6 @@ impl Service {
         }
     }
 
-    /// False only for Anthropic.
-    pub fn can_chat(self) -> bool {
-        self != Service::Anthropic
-    }
-
     /// Google, OpenAi, Anthropic, Xai, OpenRouter, Custom.
     pub fn takes_key(self) -> bool {
         !matches!(self, Service::Local | Service::ClaudeCode)
@@ -166,7 +161,6 @@ pub enum FreeScope { Account, Model }
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Access {
-    CantChat,
     Retired { since: String },
     Routed { to: String },
     Local,
@@ -279,7 +273,7 @@ pub struct KeyCard {
     /// "key ending x7Qa", "On your computer", "On a computer on your network", "Uses Claude Code on this PC".
     pub place: String,
     /// "Works", "Not accepted", "Out of credit", "Spend limit reached", "Refused", "Needs billing",
-    /// "Couldn't check", "Couldn't reach", "Not checked yet", "Can't chat yet".
+    /// "Couldn't check", "Couldn't reach", "Not checked yet".
     pub status: String,
     pub status_tone: Tone,
     pub verdict_words: String,
@@ -292,7 +286,7 @@ pub struct KeyCard {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Health { Works, NoKey, KeyRemoved, CantChat, Retired, NotFound, KeyRejected, NoCredit, SpendLimit, NotOnPlan, DailyLimit, NotListed }
+pub enum Health { Works, NoKey, KeyRemoved, Retired, NotFound, KeyRejected, NoCredit, SpendLimit, NotOnPlan, DailyLimit, NotListed }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
