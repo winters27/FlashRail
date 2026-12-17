@@ -117,9 +117,23 @@ fn system_state() {
 
     assert_eq!(state["wifi_on"], json!(true));
     assert_eq!(state["bluetooth_on"], json!(false));
-    for key in ["volume_percent", "muted", "dark_mode"] {
+    for key in [
+        "volume_percent",
+        "muted",
+        "dark_mode",
+        "drives",
+        "memory",
+        "power",
+        "cpu_cores",
+        "uptime_seconds",
+        "displays",
+        "local_ip",
+    ] {
         assert!(state.get(key).is_some(), "{key} is said");
     }
+    assert!(state["cpu_cores"].as_u64().unwrap_or(0) >= 1);
+    assert!(state["drives"].is_array());
+    assert!(state["displays"].is_array());
 }
 
 /// A data folder whose preferences ask for no Windows Hello prompt and name no hotkey.
@@ -160,9 +174,42 @@ fn run_action() {
         runtime.block_on(run_action(core, "", "x", "text", "")),
         json!({ "error": "Name an action. what_can_be_done lists them." })
     );
+    let missing = runtime.block_on(run_action(core, "flashrail.nothing", "x", "text", ""));
     assert_eq!(
-        runtime.block_on(run_action(core, "flashrail.nothing", "x", "text", "")),
-        json!({ "error": "Flashrail has no action called flashrail.nothing." })
+        missing["error"],
+        json!("Flashrail has no action called flashrail.nothing.")
+    );
+    let available = missing["available"].as_array().expect("available actions list");
+    assert!(
+        available
+            .iter()
+            .any(|one| one["action"] == json!("flashrail.clipboard.copy")
+                && one.get("name").is_some()
+                && one.get("asks_first").is_some()),
+        "unknown action should list available actions: {missing}"
+    );
+
+    let wrong_kind = runtime.block_on(run_action(core, "flashrail.file.recycle", "x", "text", ""));
+    assert!(
+        wrong_kind["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("cannot be done to that"),
+        "{wrong_kind}"
+    );
+    assert!(
+        wrong_kind["available"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|one| one["action"] == json!("flashrail.clipboard.copy"))),
+        "incompatible action should list available actions: {wrong_kind}"
+    );
+
+    let unknown_on_file = runtime.block_on(run_action(core, "delete_file", r"C:\tmp\a.txt", "file", ""));
+    assert!(
+        unknown_on_file["available"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|one| one["action"] == json!("flashrail.file.recycle"))),
+        "unknown file action should surface flashrail.file.recycle: {unknown_on_file}"
     );
 
     let copied = runtime.block_on(run_action(core, "flashrail.clipboard.copy", "hello there", "text", ""));
@@ -274,4 +321,22 @@ fn what_can_be_done() {
         .find(|one| one["action"] == json!("flashrail.clipboard.copy"))
         .expect("copying is one");
     assert_eq!(copy["asks_first"], json!(false));
+}
+
+/// Running processes are listed without errors and respect the requested cap.
+#[test]
+fn list_processes() {
+    let temp = crate::support::data_dir();
+    let core = core_in(temp.path()).core;
+
+    let out = core.threads.handle().block_on(tool(
+        core,
+        "list_processes",
+        json!({ "limit": 5, "sort": "memory" }),
+    ));
+    assert!(out.get("error").is_none(), "{out}");
+    let list = out["processes"].as_array().expect("processes list");
+    assert!(list.len() <= 5, "{out}");
+    #[cfg(windows)]
+    assert!(!list.is_empty(), "expected at least one running process: {out}");
 }

@@ -75,6 +75,9 @@ pub struct Tool {
 /// after it, so an unbounded read is a bill as well as a context. Generous
 /// enough that a real question is answered in one call.
 const MOST_ROWS: usize = 30;
+const MOST_FILE_ROWS: usize = 15;
+const MAX_FILE_CANDIDATES: usize = 200;
+const MAX_FOLDER_SCAN: usize = 500;
 const MOST_BYTES: usize = 20_000;
 
 pub const CATALOGUE: &[Tool] = &[
@@ -99,30 +102,41 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "find_files",
-        description: "Find files and folders anywhere on this machine by name. Instant, \
-                      because it reads an existing index rather than walking the disk. \
-                      Use this before asking where something is.",
+        description: "Find files and folders anywhere on this machine by name, or browse a known \
+                      folder sorted by size or recency. Instant, because it reads an existing \
+                      index rather than walking the disk. Supports optional folder (full path or \
+                      known name: downloads, desktop, documents, pictures, music, videos, home) \
+                      and optional sort (relevance, largest, newest). Use this before asking \
+                      where something is.",
         schema: || {
             json!({
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Part of a name. Supports wildcards."
+                        "description": "Part of a name. Supports wildcards. Optional when folder is given."
+                    },
+                    "folder": {
+                        "type": "string",
+                        "description": "Optional folder to narrow to: a full path or a known folder name (downloads, desktop, documents, pictures, music, videos, home)."
+                    },
+                    "sort": {
+                        "type": "string",
+                        "description": "How to order results: relevance (default), largest (biggest files first), or newest (most recently modified first).",
+                        "enum": ["relevance", "largest", "newest"]
                     }
-                },
-                "required": ["query"]
+                }
             })
         },
     },
     Tool {
         name: "search_web",
-        description: "Search the public web. Use this for anything that is not on this \
-                      machine: what happened recently, documentation, an error message \
-                      from a library, a price, how something is done. Do not use it to \
+        description: "Search the public web. Works out of the box, using the configured SearXNG \
+                      instance if set and public web search otherwise. Use this for anything that \
+                      is not on this machine: what happened recently, documentation, an error \
+                      message from a library, a price, how something is done. Do not use it to \
                       find files, applications or settings, which are `find_files` and \
-                      `search_flashrail`. It answers with an error if no search instance is \
-                      set up, which is a thing to say rather than to work around.",
+                      `search_flashrail`.",
         schema: || {
             json!({
                 "type": "object",
@@ -134,6 +148,25 @@ pub const CATALOGUE: &[Tool] = &[
                     }
                 },
                 "required": ["query"]
+            })
+        },
+    },
+    Tool {
+        name: "read_webpage",
+        description: "Fetch and read the readable plain text of a public http or https web page. \
+                      Use this after search_web when a search summary is not enough and you need \
+                      the actual documentation, article, or release notes. Refuses local and \
+                      private network addresses.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "The full http:// or https:// web address to read."
+                    }
+                },
+                "required": ["url"]
             })
         },
     },
@@ -196,10 +229,38 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "system_state",
-        description: "How this machine is set right now: volume, whether it is muted, \
-                      dark mode, wifi and bluetooth. Use this before answering anything \
-                      about the state of the machine.",
+        description: "Live state of this machine: drives and free storage, RAM usage, battery \
+                      and AC power, CPU core count, uptime, attached displays, local IP, volume, \
+                      whether it is muted, dark mode, Wi-Fi and Bluetooth. Use this before \
+                      answering anything about the state or resources of the machine.",
         schema: || json!({ "type": "object", "properties": {} }),
+    },
+    Tool {
+        name: "list_processes",
+        description: "Running processes on this machine with their name, PID, memory usage in MB, \
+                      and thread count. Read-only. Use this to see what is using RAM or whether \
+                      a program is running. Accepts optional substring filter, sort (memory or \
+                      name), and limit.",
+        schema: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "filter": {
+                        "type": "string",
+                        "description": "Optional case-insensitive substring to filter process names."
+                    },
+                    "sort": {
+                        "type": "string",
+                        "description": "How to order results: memory (default, highest RAM first) or name (alphabetical).",
+                        "enum": ["memory", "name"]
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum processes to return (default 15, max 30)."
+                    }
+                }
+            })
+        },
     },
     Tool {
         name: "read_selection",
@@ -270,10 +331,15 @@ pub const CATALOGUE: &[Tool] = &[
     Tool {
         name: "run_action",
         description: "Do something to a file, a folder, a piece of text, a window or one \
-                      of this machine's switches. Anything that changes something stops \
+                      of this machine's switches. Common file actions include \
+                      flashrail.file.recycle (move to Recycle Bin), flashrail.file.rename, \
+                      flashrail.file.move, flashrail.launch (open) and \
+                      flashrail.revealInFolder (reveal). Anything that changes something stops \
                       and asks the person first, and answers with what they decided, so \
                       call it and report what happened rather than asking them yourself. \
-                      Use what_can_be_done first if you are unsure which action applies.",
+                      Use what_can_be_done first if you are unsure which action applies; \
+                      calling run_action with an unknown or incompatible action id also returns \
+                      the exact available action ids for that target.",
         schema: || {
             json!({
                 "type": "object",
@@ -408,13 +474,22 @@ pub async fn run(core: &'static crate::core::Core, name: &str, args: &Value) -> 
 
     match name {
         "search_flashrail" => search_flashrail(core, &text("query")).await,
-        "find_files" => find_files(core, &text("query")).await,
+        "find_files" => find_files(core, &text("query"), &text("folder"), &text("sort")).await,
         "search_web" => super::searching::run(core, &text("query")).await,
+        "read_webpage" => super::searching::read_webpage(&text("url")).await,
         "read_file" => read_file(core, &text("path")).await,
         "list_directory" => list_directory(core, &text("path")).await,
         "read_clipboard" => read_clipboard(core, &text("query")).await,
         "list_windows" => list_windows(),
         "system_state" => system_state(core),
+        "list_processes" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(super::machine::DEFAULT_PROCESS_LIMIT);
+            list_processes(&text("filter"), &text("sort"), limit).await
+        }
         "read_selection" => read_selection(core).await,
         "read_screen" => read_screen(core, args).await,
         "what_can_be_done" => what_can_be_done(core, &text("target"), &text("kind")),
@@ -477,9 +552,188 @@ fn kind_of(mode: &str) -> &'static str {
         .unwrap_or("result")
 }
 
-async fn find_files(core: &'static crate::core::Core, query: &str) -> Value {
-    if query.is_empty() {
-        return json!({ "error": "Give it something to search for." });
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileSort {
+    Relevance,
+    Largest,
+    Newest,
+}
+
+impl FileSort {
+    fn parse(raw: &str) -> Self {
+        if raw.eq_ignore_ascii_case("largest") {
+            Self::Largest
+        } else if raw.eq_ignore_ascii_case("newest") {
+            Self::Newest
+        } else {
+            Self::Relevance
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileRow {
+    name: String,
+    path: String,
+    folder: bool,
+    size: Option<u64>,
+    modified: Option<u64>,
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+/// Resolves a full path or common known folder alias (downloads, desktop, documents, etc.).
+fn resolve_folder(folder: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let trimmed = folder.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    match trimmed.to_ascii_lowercase().as_str() {
+        "home" | "~" => home.map(Path::to_path_buf),
+        "downloads" => home.map(|h| h.join("Downloads")),
+        "desktop" => home.map(|h| h.join("Desktop")),
+        "documents" => home.map(|h| h.join("Documents")),
+        "pictures" => home.map(|h| h.join("Pictures")),
+        "music" => home.map(|h| h.join("Music")),
+        "videos" => home.map(|h| h.join("Videos")),
+        _ => {
+            if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+                return home.map(|h| h.join(rest));
+            }
+            Some(PathBuf::from(trimmed))
+        }
+    }
+}
+
+fn strip_verbatim(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.into_owned()
+    }
+}
+
+fn metadata_fields(path: &Path, is_dir_hint: bool) -> (bool, Option<u64>, Option<u64>) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (is_dir_hint, None, None);
+    };
+    let is_dir = meta.is_dir();
+    let size = (!is_dir).then(|| meta.len());
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    (is_dir, size, modified)
+}
+
+fn scan_folder_top_level(dir: &Path) -> Result<Vec<FileRow>, String> {
+    let reading = std::fs::read_dir(dir)
+        .map_err(|_| format!("Could not open {}.", strip_verbatim(dir)))?;
+    let mut rows = Vec::new();
+    for entry in reading.flatten().take(MAX_FOLDER_SCAN) {
+        let entry_path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_dir_hint = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let (folder, size, modified) = metadata_fields(&entry_path, is_dir_hint);
+        rows.push(FileRow {
+            name,
+            path: strip_verbatim(&entry_path),
+            folder,
+            size,
+            modified,
+        });
+    }
+    Ok(rows)
+}
+
+fn sort_file_rows(rows: &mut Vec<FileRow>, sort: FileSort) {
+    match sort {
+        FileSort::Relevance => {}
+        FileSort::Largest => {
+            rows.sort_by(|a, b| {
+                a.folder
+                    .cmp(&b.folder)
+                    .then_with(|| b.size.unwrap_or(0).cmp(&a.size.unwrap_or(0)))
+                    .then_with(|| b.modified.unwrap_or(0).cmp(&a.modified.unwrap_or(0)))
+                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            });
+        }
+        FileSort::Newest => {
+            rows.sort_by(|a, b| {
+                b.modified
+                    .unwrap_or(0)
+                    .cmp(&a.modified.unwrap_or(0))
+                    .then_with(|| b.size.unwrap_or(0).cmp(&a.size.unwrap_or(0)))
+                    .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            });
+        }
+    }
+    rows.truncate(MOST_FILE_ROWS);
+}
+
+fn file_rows_to_json(rows: Vec<FileRow>) -> Value {
+    let results: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "name": row.name,
+                "path": row.path,
+                "folder": row.folder,
+                "size": row.size,
+                "modified": row.modified,
+            })
+        })
+        .collect();
+    json!({ "found": results.len(), "results": results })
+}
+
+async fn find_files(
+    core: &'static crate::core::Core,
+    query: &str,
+    folder: &str,
+    sort_raw: &str,
+) -> Value {
+    let sort = FileSort::parse(sort_raw);
+    let home = user_home_dir();
+    let folder_path = resolve_folder(folder, home.as_deref());
+
+    if !folder.trim().is_empty() && folder_path.is_none() {
+        return json!({ "error": format!("Could not resolve the folder '{folder}'.") });
+    }
+
+    let browse_all = query.is_empty() || query == "*" || query == "*.*";
+
+    if let Some(dir) = &folder_path {
+        if browse_all {
+            let allowed = match permitted(
+                core,
+                &dir.to_string_lossy(),
+                "Look in a folder",
+                "reads a folder outside your home folder",
+            )
+            .await
+            {
+                Ok(path) => path,
+                Err(instead) => return instead,
+            };
+            let mut rows = match scan_folder_top_level(&allowed) {
+                Ok(rows) => rows,
+                Err(why) => return json!({ "error": why }),
+            };
+            sort_file_rows(&mut rows, sort);
+            return file_rows_to_json(rows);
+        }
+    } else if query.is_empty() {
+        return json!({ "error": "Give it something to search for, or name a folder." });
     }
 
     let settings = core.prefs.inner.lock().await.files.clone();
@@ -495,12 +749,22 @@ async fn find_files(core: &'static crate::core::Core, query: &str) -> Value {
         });
     }
 
-    let found: Vec<Value> = core
+    let only_in: Vec<String> = folder_path
+        .as_ref()
+        .map(|dir| vec![dir.to_string_lossy().into_owned()])
+        .unwrap_or_default();
+    let fetch_limit = if sort != FileSort::Relevance || !only_in.is_empty() {
+        MAX_FILE_CANDIDATES
+    } else {
+        MOST_FILE_ROWS
+    };
+
+    let mut rows: Vec<FileRow> = core
         .file_index
         .search(
             query.to_string(),
-            Vec::new(),
-            MOST_ROWS,
+            only_in,
+            fetch_limit,
             crate::catalog::MatchOptions {
                 match_path: settings.match_path,
                 match_case: settings.match_case,
@@ -510,10 +774,20 @@ async fn find_files(core: &'static crate::core::Core, query: &str) -> Value {
         )
         .await
         .into_iter()
-        .map(|hit| json!({ "name": hit.name, "path": hit.path, "folder": hit.is_dir }))
+        .map(|hit| {
+            let (folder, size, modified) = metadata_fields(Path::new(&hit.path), hit.is_dir);
+            FileRow {
+                name: hit.name,
+                path: hit.path,
+                folder,
+                size,
+                modified,
+            }
+        })
         .collect();
 
-    json!({ "found": found.len(), "results": found })
+    sort_file_rows(&mut rows, sort);
+    file_rows_to_json(rows)
 }
 
 /**
@@ -745,6 +1019,7 @@ fn list_windows() -> Value {
 pub fn system_state(core: &'static crate::core::Core) -> Value {
     let state = crate::system::state();
     let live = crate::system::live(&core.fresh_live);
+    let machine = super::machine::snapshot();
 
     json!({
         "volume_percent": state.volume,
@@ -752,6 +1027,26 @@ pub fn system_state(core: &'static crate::core::Core) -> Value {
         "dark_mode": state.dark,
         "wifi_on": crate::system::toggle_state("system.radio:wifi", &live),
         "bluetooth_on": crate::system::toggle_state("system.radio:bluetooth", &live),
+        "drives": machine.drives,
+        "memory": machine.memory,
+        "power": machine.power,
+        "cpu_cores": machine.cpu_cores,
+        "uptime_seconds": machine.uptime_seconds,
+        "displays": machine.displays,
+        "local_ip": machine.local_ip,
+    })
+}
+
+async fn list_processes(filter: &str, sort: &str, limit: usize) -> Value {
+    let all = tokio::task::spawn_blocking(super::machine::running_processes)
+        .await
+        .unwrap_or_default();
+    let total = all.len();
+    let selected = super::machine::select_processes(all, filter, sort, limit);
+    json!({
+        "found": selected.len(),
+        "total_running": total,
+        "processes": selected,
     })
 }
 
@@ -873,6 +1168,24 @@ pub async fn read_screen(core: &'static crate::core::Core, args: &Value) -> Valu
         Ok(text) => json!({ "text": text.chars().take(MOST_BYTES).collect::<String>() }),
         Err(why) => json!({ "error": format!("Could not read the screen: {why}") }),
     }
+}
+
+/// Compact `{ "action", "name", "asks_first" }` list for a kind, returned on `run_action` errors.
+fn available_actions(
+    registry: &crate::action::ActionRegistry,
+    kind: crate::object::ObjectKind,
+) -> Vec<Value> {
+    registry
+        .for_kind(kind)
+        .into_iter()
+        .map(|action| {
+            json!({
+                "action": action.id(),
+                "name": action.title(),
+                "asks_first": super::acting::needs_asking(action.capabilities()),
+            })
+        })
+        .collect()
 }
 
 /// What can be done to a thing, and which of it asks first.
@@ -1075,14 +1388,18 @@ pub async fn run_action(
     };
 
     let Some((title, capabilities, accepts)) = found else {
-        return json!({ "error": format!("Flashrail has no action called {action}.") });
+        return json!({
+            "error": format!("Flashrail has no action called {action}."),
+            "available": available_actions(&core.actions, object.kind),
+        });
     };
 
     if !accepts {
         return json!({
             "error": format!(
                 "{title} cannot be done to that. Ask what_can_be_done for what applies."
-            )
+            ),
+            "available": available_actions(&core.actions, object.kind),
         });
     }
 
@@ -1516,6 +1833,100 @@ mod tests {
                 said["entries"].as_array().expect("entries").len(),
                 MOST_ROWS
             );
+        }
+    }
+
+    mod finding_files {
+        use super::*;
+
+        #[test]
+        fn known_folder_aliases_resolve_case_insensitively() {
+            let home = Path::new(r"C:\Users\Tester");
+            assert_eq!(resolve_folder("downloads", Some(home)), Some(home.join("Downloads")));
+            assert_eq!(resolve_folder("DESKTOP", Some(home)), Some(home.join("Desktop")));
+            assert_eq!(resolve_folder("Documents", Some(home)), Some(home.join("Documents")));
+            assert_eq!(resolve_folder("pictures", Some(home)), Some(home.join("Pictures")));
+            assert_eq!(resolve_folder("music", Some(home)), Some(home.join("Music")));
+            assert_eq!(resolve_folder("videos", Some(home)), Some(home.join("Videos")));
+            assert_eq!(resolve_folder("home", Some(home)), Some(home.to_path_buf()));
+            assert_eq!(resolve_folder("~/notes", Some(home)), Some(home.join("notes")));
+            assert_eq!(
+                resolve_folder(r"D:\Projects", Some(home)),
+                Some(PathBuf::from(r"D:\Projects"))
+            );
+            assert_eq!(resolve_folder("   ", Some(home)), None);
+        }
+
+        #[test]
+        fn file_rows_sort_by_largest_newest_and_cap_to_limit() {
+            let mut rows = vec![
+                FileRow {
+                    name: "folder".into(),
+                    path: r"C:\tmp\folder".into(),
+                    folder: true,
+                    size: None,
+                    modified: Some(500),
+                },
+                FileRow {
+                    name: "small.txt".into(),
+                    path: r"C:\tmp\small.txt".into(),
+                    folder: false,
+                    size: Some(10),
+                    modified: Some(900),
+                },
+                FileRow {
+                    name: "big.bin".into(),
+                    path: r"C:\tmp\big.bin".into(),
+                    folder: false,
+                    size: Some(50_000),
+                    modified: Some(100),
+                },
+            ];
+
+            let mut largest = rows.clone();
+            sort_file_rows(&mut largest, FileSort::Largest);
+            assert_eq!(largest[0].name, "big.bin");
+            assert_eq!(largest[1].name, "small.txt");
+            assert_eq!(largest[2].name, "folder");
+
+            sort_file_rows(&mut rows, FileSort::Newest);
+            assert_eq!(rows[0].name, "small.txt");
+            assert_eq!(rows[1].name, "folder");
+            assert_eq!(rows[2].name, "big.bin");
+
+            let mut many: Vec<FileRow> = (0..30)
+                .map(|i| FileRow {
+                    name: format!("f{i}.txt"),
+                    path: format!(r"C:\tmp\f{i}.txt"),
+                    folder: false,
+                    size: Some(i as u64),
+                    modified: Some(i as u64),
+                })
+                .collect();
+            sort_file_rows(&mut many, FileSort::Largest);
+            assert_eq!(many.len(), MOST_FILE_ROWS);
+            assert_eq!(many[0].name, "f29.txt");
+        }
+
+        #[test]
+        fn scanning_a_folder_enriches_size_and_modified() {
+            let dir = std::env::temp_dir().join("flashrail-tool-find-scan");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("sub")).expect("sub");
+            std::fs::write(dir.join("big.dat"), vec![1u8; 4096]).expect("big");
+            std::fs::write(dir.join("tiny.txt"), b"hi").expect("tiny");
+
+            let mut rows = scan_folder_top_level(&dir).expect("scanned");
+            sort_file_rows(&mut rows, FileSort::Largest);
+            let out = file_rows_to_json(rows);
+
+            assert_eq!(out["found"], 3);
+            assert_eq!(out["results"][0]["name"], "big.dat");
+            assert_eq!(out["results"][0]["size"], 4096);
+            assert!(out["results"][0]["modified"].is_u64());
+            assert_eq!(out["results"][2]["name"], "sub");
+            assert_eq!(out["results"][2]["folder"], true);
+            assert!(out["results"][2]["size"].is_null());
         }
     }
 }

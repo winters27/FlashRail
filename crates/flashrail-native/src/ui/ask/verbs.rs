@@ -37,6 +37,7 @@ pub const VERBS: &[(&str, Verb)] = &[
         "search_web",
         verb("Searching the web for", "Searched the web for", "magnifying-glass", true),
     ),
+    ("read_webpage", verb("Reading", "Read", "globe", false)),
     ("read_file", verb("Reading", "Read", "file", false)),
     ("list_directory", verb("Looking inside", "Looked inside", "folder", false)),
     (
@@ -53,6 +54,15 @@ pub const VERBS: &[(&str, Verb)] = &[
             "Checking how this machine is set",
             "Checked how this machine is set",
             "desktop",
+            false,
+        ),
+    ),
+    (
+        "list_processes",
+        verb(
+            "Checking running processes",
+            "Checked running processes",
+            "cpu",
             false,
         ),
     ),
@@ -138,6 +148,18 @@ mod tests {
             "Reading what you copied \u{201c}invoice\u{201d}"
         );
         assert_eq!(describe("read_file", "C:\\a.txt", false), "Read C:\\a.txt");
+        assert_eq!(
+            describe("read_webpage", "https://example.com", true),
+            "Reading https://example.com"
+        );
+        assert_eq!(
+            describe("list_processes", "", false),
+            "Checked running processes"
+        );
+        assert_eq!(
+            describe("list_processes", "chrome", true),
+            "Checking running processes chrome"
+        );
         assert_eq!(describe("brand_new_tool", "x", false), "brand_new_tool x");
     }
 }

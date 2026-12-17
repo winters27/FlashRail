@@ -2374,7 +2374,7 @@ impl Sending<'_> {
 fn subject_in(arguments: &serde_json::Value) -> String {
     // In the order a person would read them. `target` is what an action acts
     // on, and it is the only one of these that is worth saying twice.
-    for key in ["query", "path", "target"] {
+    for key in ["query", "path", "target", "url", "folder", "filter"] {
         if let Some(found) = arguments.get(key).and_then(|value| value.as_str()) {
             if !found.trim().is_empty() {
                 return found.trim().to_string();
@@ -3833,5 +3833,26 @@ mod tests {
             assert_eq!(spent.worth, Some(0.5));
             assert_eq!((spent.input, spent.output), (70, 35));
         }
+    }
+
+    #[test]
+    fn subject_in_extracts_url_folder_and_filter() {
+        assert_eq!(
+            subject_in(&serde_json::json!({ "url": "https://example.com/docs" })),
+            "https://example.com/docs"
+        );
+        assert_eq!(
+            subject_in(&serde_json::json!({ "filter": "chrome" })),
+            "chrome"
+        );
+        assert_eq!(
+            subject_in(&serde_json::json!({ "folder": "downloads" })),
+            "downloads"
+        );
+        assert_eq!(
+            subject_in(&serde_json::json!({ "query": "*.msi", "folder": "downloads" })),
+            "*.msi"
+        );
+        assert_eq!(subject_in(&serde_json::json!({})), "");
     }
 }

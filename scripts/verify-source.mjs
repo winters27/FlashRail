@@ -2330,6 +2330,7 @@ for (const file of walked(CORE_SRC)) {
 {
   const CATALOGUE = pin("crates/flashrail-core/src/ai/tools.rs");
   const WORDS = "src/lib/chat/verbs.ts";
+  const FLASHRAIL_ONLY_TOOLS = ["list_processes", "read_webpage"];
   const rust = readFileSync(CATALOGUE, "utf8");
   const words = readFileSync(WORDS, "utf8");
 
@@ -2342,13 +2343,30 @@ for (const file of walked(CORE_SRC)) {
   }
 
   for (const tool of tools) {
-    if (named.includes(tool)) continue;
+    if (named.includes(tool) || FLASHRAIL_ONLY_TOOLS.includes(tool)) continue;
     fail(
       WORDS,
       null,
       `\`${tool}\` is a tool the model can reach and has no words here, so the ` +
         "window reads it out by its API name",
     );
+  }
+
+  for (const tool of FLASHRAIL_ONLY_TOOLS) {
+    if (!tools.includes(tool)) {
+      fail(
+        "scripts/verify-source.mjs",
+        null,
+        `FLASHRAIL_ONLY_TOOLS names \`${tool}\`, which is not in the catalogue`,
+      );
+    }
+    if (named.includes(tool)) {
+      fail(
+        "scripts/verify-source.mjs",
+        null,
+        `FLASHRAIL_ONLY_TOOLS names \`${tool}\`, which the frozen verbs.ts already has`,
+      );
+    }
   }
 
   for (const word of named) {
