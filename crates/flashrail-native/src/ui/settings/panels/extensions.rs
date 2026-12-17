@@ -255,6 +255,7 @@ pub fn render(
     let mut installed_list = div()
         .w_full()
         .px(px(ROW_PAD_X))
+        .pt(px(10.0))
         .pb(px(14.0))
         .flex()
         .flex_col()

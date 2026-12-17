@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
-    confirm_button, notice_banner, section, segmented, text_field, SegmentedOption, CONTROL_RADIUS,
+    confirm_button, notice_row, section, segmented, text_field, SegmentedOption, CONTROL_RADIUS,
     ROW_PAD_X,
 };
 use crate::ui::settings::panels;
@@ -113,14 +113,7 @@ pub fn render(
 
     let mut engine_rows = vec![engine_row.into_any_element()];
     if let Some(err) = view.panels.tts_error.clone() {
-        engine_rows.push(
-            div()
-                .w_full()
-                .px(px(ROW_PAD_X))
-                .pb(px(10.0))
-                .child(notice_banner(err, true, &t))
-                .into_any_element(),
-        );
+        engine_rows.push(notice_row(err, true, &t).into_any_element());
     }
 
     let engine_section = section(

@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
-    notice_banner, section, top_bevel_shadow, CONTROL_RADIUS, ROW_PAD_X,
+    notice_row, section, top_bevel_shadow, CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -338,14 +338,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     if let Some(err) =
         failed_why.or_else(|| view.panels.about_error.as_ref().map(ToString::to_string))
     {
-        build_rows.push(
-            div()
-                .w_full()
-                .px(px(ROW_PAD_X))
-                .pb(px(12.0))
-                .child(notice_banner(SharedString::from(err), true, &t))
-                .into_any_element(),
-        );
+        build_rows.push(notice_row(SharedString::from(err), true, &t).into_any_element());
     }
 
     let license_row = view.row_anchor(

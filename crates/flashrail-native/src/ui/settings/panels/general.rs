@@ -8,7 +8,7 @@ use gpui_kit::{div, prelude::*, px, AnyElement, Context, Div, SharedString};
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
-    key_recorder, notice_banner, section, segmented, toggle, SegmentedOption, ROW_PAD_X,
+    key_recorder, notice_row, section, segmented, toggle, SegmentedOption, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::{PostSaveRefresh, SettingsView};
@@ -613,13 +613,7 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
     let mut transfer_rows: Vec<AnyElement> =
         vec![export_row.into_any_element(), import_row.into_any_element()];
     if let Some(err) = view.panels.transfer_error.clone() {
-        transfer_rows.push(
-            div()
-                .px(px(ROW_PAD_X))
-                .py(px(10.0))
-                .child(notice_banner(err, true, &t))
-                .into_any_element(),
-        );
+        transfer_rows.push(notice_row(err, true, &t).into_any_element());
     } else if let Some(note) = view.panels.transfer_note.clone() {
         transfer_rows.push(
             div()

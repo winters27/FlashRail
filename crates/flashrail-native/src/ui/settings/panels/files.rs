@@ -691,13 +691,8 @@ pub fn render(view: &SettingsView, narrow: bool, cx: &mut Context<SettingsView>)
             .into_any_element(),
     ];
     if let Some(note) = view.panels.files_note.clone() {
-        scope_rows.push(
-            div()
-                .px(px(ROW_PAD_X))
-                .py(px(10.0))
-                .child(crate::ui::settings::controls::notice_banner(note, true, &t))
-                .into_any_element(),
-        );
+        scope_rows
+            .push(crate::ui::settings::controls::notice_row(note, true, &t).into_any_element());
     }
 
     let where_section = section(
