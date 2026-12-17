@@ -368,7 +368,19 @@ fn parent_of(folder: &str, listing: &str, sha: &str) -> Result<String, String> {
 /// Eight. Sequential took long enough on a sixty-file extension to look
 /// stalled, and everything at once is a burst of sixty requests at a CDN for
 /// no gain over eight.
-const AT_ONCE: usize = 8;
+const AT_ONCE: usize = 4;
+const RAW_RETRIES: usize = 3;
+
+fn retry_wait(attempt: usize, retry_after: Option<&str>) -> std::time::Duration {
+    if let Some(secs) = retry_after
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&s| s > 0)
+    {
+        return std::time::Duration::from_secs(secs.min(10));
+    }
+    let backoff = 1u64.checked_shl(attempt as u32).unwrap_or(8).min(8);
+    std::time::Duration::from_secs(backoff)
+}
 
 /// Downloads every file into `destination`, keeping the layout.
 pub async fn download(
@@ -428,12 +440,31 @@ pub async fn download(
         .map(|(url, path, out)| {
             let done = &done;
             async move {
-            let response = client
-                .get(&url)
-                .header(reqwest::header::USER_AGENT, USER_AGENT)
-                .send()
-                .await
-                .map_err(|err| format!("could not fetch {path}: {err}"))?;
+            let mut attempt = 0usize;
+            let response = loop {
+                let response = client
+                    .get(&url)
+                    .header(reqwest::header::USER_AGENT, USER_AGENT)
+                    .send()
+                    .await
+                    .map_err(|err| format!("could not fetch {path}: {err}"))?;
+
+                let status = response.status();
+                if (status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || status == reqwest::StatusCode::SERVICE_UNAVAILABLE)
+                    && attempt < RAW_RETRIES
+                {
+                    let header = response
+                        .headers()
+                        .get(reqwest::header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok());
+                    let wait = retry_wait(attempt, header);
+                    attempt += 1;
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
+                break response;
+            };
 
             if !response.status().is_success() {
                 return Err(format!("{path} answered {}", response.status()));

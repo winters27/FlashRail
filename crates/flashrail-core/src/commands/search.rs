@@ -575,11 +575,16 @@ pub async fn search_commands(
 
         if !standing.behind.is_empty() {
             let titles: Vec<String> = standing.behind.iter().map(|it| it.title.clone()).collect();
+            let mut row = registry::extensions_behind_record(standing.behind.len(), &titles);
+            if standing.behind.len() == 1 {
+                let ext = &standing.behind[0].extension;
+                row.command.icon = results
+                    .iter()
+                    .find(|r| r.command.extension == *ext && r.command.icon.is_some())
+                    .and_then(|r| r.command.icon.clone());
+            }
 
-            results.insert(
-                0,
-                registry::extensions_behind_record(standing.behind.len(), &titles),
-            );
+            results.insert(0, row);
         }
     }
 

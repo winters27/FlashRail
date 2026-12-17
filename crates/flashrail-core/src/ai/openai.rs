@@ -173,7 +173,12 @@ pub fn wire(message: &Message) -> serde_json::Value {
         .collect();
 
     if pictures.is_empty() {
-        out["content"] = serde_json::Value::String(said);
+        // OpenAI and Google's compatibility route reject or mis-translate an
+        // empty string `content: ""` on an assistant message that carries only
+        // `tool_calls`; omit `content` there so only `tool_calls` rides along.
+        if message.tool_calls.is_empty() || !said.is_empty() {
+            out["content"] = serde_json::Value::String(said);
+        }
         return out;
     }
 
@@ -418,7 +423,8 @@ fn parse_events(line: &str) -> Vec<Event> {
     {
         let pieces: Vec<Event> = list
             .iter()
-            .filter_map(read_piece)
+            .enumerate()
+            .filter_map(|(pos, item)| read_piece(item, pos))
             .map(Event::Calling)
             .collect();
         if !pieces.is_empty() {
@@ -502,14 +508,16 @@ fn read_usage(value: &serde_json::Value) -> Option<Usage> {
 }
 
 /// One fragment of a call, out of the delta that carried it.
-fn read_piece(value: &serde_json::Value) -> Option<CallPiece> {
+fn read_piece(value: &serde_json::Value, fallback_at: usize) -> Option<CallPiece> {
     Some(CallPiece {
-        // Missing means the first and only one. Several services leave the
-        // index off when a turn asks for exactly one call.
+        // Missing `index` falls back to the item's position in `delta.tool_calls`,
+        // so parallel calls emitted in one chunk without `index` (e.g. Google's
+        // OpenAI-compat route) land in separate slots instead of splicing together.
         at: value
             .get("index")
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0) as usize,
+            .map(|n| n as usize)
+            .unwrap_or(fallback_at),
         id: value
             .get("id")
             .and_then(|id| id.as_str())
@@ -542,7 +550,29 @@ pub struct Calls {
 
 impl Calls {
     pub fn take(&mut self, piece: CallPiece) {
-        while self.building.len() <= piece.at {
+        // Some OpenAI-compatible gateways (notably Gemini 3+) stream parallel
+        // tool calls across separate SSE chunks with `index` omitted or `0` on
+        // every call. If the target slot already belongs to a different call id
+        // or already received a function name, start a new slot instead of
+        // overwriting the first call and splicing two JSON argument objects.
+        let slot = if piece.at < self.building.len() {
+            let existing = &self.building[piece.at];
+            let distinct_id = piece
+                .id
+                .as_deref()
+                .is_some_and(|id| !existing.id.is_empty() && existing.id != id);
+            let distinct_name =
+                piece.name.is_some() && !existing.function.name.is_empty();
+            if distinct_id || distinct_name {
+                self.building.len()
+            } else {
+                piece.at
+            }
+        } else {
+            piece.at
+        };
+
+        while self.building.len() <= slot {
             self.building.push(ToolCall {
                 id: String::new(),
                 kind: "function".to_string(),
@@ -554,7 +584,7 @@ impl Calls {
             });
         }
 
-        let call = &mut self.building[piece.at];
+        let call = &mut self.building[slot];
 
         if let Some(id) = piece.id {
             call.id = id;
@@ -577,6 +607,12 @@ impl Calls {
         self.building
             .into_iter()
             .filter(|call| !call.function.name.is_empty())
+            .map(|mut call| {
+                if call.function.arguments.trim().is_empty() {
+                    call.function.arguments = "{}".to_string();
+                }
+                call
+            })
             .collect()
     }
 
@@ -1652,10 +1688,29 @@ mod tests {
                 sent["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
                 "sig_abc123"
             );
+            assert!(
+                sent.get("content").is_none(),
+                "empty assistant content is omitted beside tool_calls"
+            );
             assert_eq!(
                 complaint(400, r#"[{"error":{"code":400,"message":"bad input"}}]"#),
                 "bad input (400)"
             );
+        }
+
+        #[test]
+        fn parallel_calls_without_index_do_not_splice_together() {
+            let calls = pieces(&[
+                r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"c1","type":"function","function":{"name":"system_state","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig_1"}}}]}}]}"#,
+                r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"c2","type":"function","function":{"name":"search_flashrail","arguments":"{\"query\":\"storage\"}"}}]}}]}"#,
+            ]);
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].id, "c1");
+            assert_eq!(calls[0].function.name, "system_state");
+            assert_eq!(calls[0].function.arguments, "{}");
+            assert_eq!(calls[1].id, "c2");
+            assert_eq!(calls[1].function.name, "search_flashrail");
+            assert_eq!(calls[1].function.arguments, r#"{"query":"storage"}"#);
         }
     }
 
