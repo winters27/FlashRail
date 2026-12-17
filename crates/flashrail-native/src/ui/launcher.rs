@@ -1516,6 +1516,9 @@ impl LauncherView {
     pub fn apply_reduce_motion(&mut self, reduce: bool, cx: &mut Context<Self>) {
         if self.reduce_motion != reduce {
             self.reduce_motion = reduce;
+            if let Some(answer) = self.answer_view().cloned() {
+                answer.update(cx, |view, cx| view.set_reduce_motion(reduce, cx));
+            }
             cx.notify();
         }
     }

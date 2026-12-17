@@ -162,9 +162,12 @@ impl LauncherView {
         self.undo = None;
         self.undo_selection = None;
         let brain = self.brain.ask_brain();
-        let (look, face) = (self.look, self.face.clone());
+        let (look, face, reduce_motion) = (self.look, self.face.clone(), self.reduce_motion());
         let view = cx.new(|cx| AskView::embedded(brain, look, face, window, cx));
-        view.update(cx, |view, cx| view.ask(question, cx));
+        view.update(cx, |view, cx| {
+            view.set_reduce_motion(reduce_motion, cx);
+            view.ask(question, cx);
+        });
         let changed = cx.observe(&view, |_, _, cx| {
             guard("the launcher's answer changing", || cx.notify())
         });

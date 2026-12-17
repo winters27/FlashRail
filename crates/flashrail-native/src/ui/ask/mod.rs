@@ -1280,6 +1280,14 @@ impl AskView {
         self._subscriptions.push(sub);
     }
 
+    pub fn set_reduce_motion(&mut self, reduce: bool, cx: &mut Context<Self>) {
+        if self.reduce_motion != reduce {
+            self.reduce_motion = reduce;
+            self.keep_orb_moving(cx);
+            cx.notify();
+        }
+    }
+
     pub fn theme(&self) -> Theme {
         self.look.theme
     }

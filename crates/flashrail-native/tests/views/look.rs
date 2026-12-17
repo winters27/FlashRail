@@ -1282,10 +1282,7 @@ fn footer_menu_drives_enter_hint_and_tiles_stay_monochrome(cx: &mut TestAppConte
         "Control Panel",
         "Control Panel",
     );
-    setting.icon = Icon::File {
-        path: r"C:\Windows\System32\main.cpl".into(),
-        letter: "M".into(),
-    };
+    setting.icon = Icon::Letter("M".into());
     let mut launcher = open(cx, vec![answer, setting]);
     spectral(&mut launcher, flashrail_core::preferences::Effects::Full);
     assert!(
@@ -1294,7 +1291,7 @@ fn footer_menu_drives_enter_hint_and_tiles_stay_monochrome(cx: &mut TestAppConte
     );
     assert!(
         launcher.cx.debug_bounds("mono-tile").is_some(),
-        "Windows Setting row with file icon should render as a monochrome glyph tile"
+        "Windows Setting row without a file icon should render as a monochrome glyph tile"
     );
     let view = launcher.view.clone();
     launcher
@@ -1391,14 +1388,32 @@ fn windows_settings_and_security_render_native_file_icons_while_control_panel_us
     let mut cpl_launcher = open(cx, vec![cpl]);
     spectral(&mut cpl_launcher, flashrail_core::preferences::Effects::Full);
     assert!(
-        cpl_launcher.cx.debug_bounds("mono-tile").is_some(),
-        "Control Panel row must still render as a monochrome tile"
+        cpl_launcher.cx.debug_bounds("mono-tile").is_none(),
+        "Control Panel row with a native .cpl icon must render its real file icon instead of mono-tile"
     );
     assert!(
-        !cpl_launcher
+        cpl_launcher
             .calls()
             .into_iter()
             .any(|call| matches!(call, BrainCall::Icon(ref p) if p == cpl_path)),
-        "Control Panel row overridden to mono-tile must not issue dead file-icon requests"
+        "Control Panel row with a native .cpl icon must request its file icon"
+    );
+
+    let mut cpl_fallback = crate::row(
+        "setting",
+        "Fallback Control Panel",
+        "Control Panel",
+        "Control Panel",
+    );
+    cpl_fallback.target = "control.exe".into();
+    cpl_fallback.icon = Icon::Letter("F".into());
+    let mut fallback_launcher = open(cx, vec![cpl_fallback]);
+    spectral(
+        &mut fallback_launcher,
+        flashrail_core::preferences::Effects::Full,
+    );
+    assert!(
+        fallback_launcher.cx.debug_bounds("mono-tile").is_some(),
+        "Control Panel row without a file icon must still fall back to a monochrome tile"
     );
 }
