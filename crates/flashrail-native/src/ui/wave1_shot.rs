@@ -6,6 +6,7 @@
 //! `flashrail_core::capture::window` across Spectral Monochrome Dark and Frost
 //! Light themes.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,15 +14,18 @@ use std::time::Duration;
 
 use flashrail_core::ai::approval::{AiAsking, Asking};
 use flashrail_core::ai::catalog::effort::Effort;
+use flashrail_core::ai::catalog::health::{self, HealthInputs};
 use flashrail_core::ai::catalog::offers::{self, OfferInputs};
 use flashrail_core::ai::catalog::{
-    plans, words, Access, Choice, ChoiceGroup, Choices, EffortBand, EffortLevel, Fix, FixAction,
-    Group, Health, KeyFacts, ListedModel, Listing, ModelOffer, Plan, PlanChoice, Service,
+    naming, plans, recognize, words, Access, Choice, ChoiceGroup, Choices, EffortBand, EffortLevel,
+    Fix, FixAction, Group, Health, KeyButton, KeyCheck, KeyFacts, ListedModel, Listing, ModelOffer,
+    Plan, PlanChoice, Service,
     Standing, Tone, Verdict, Who, SETTINGS_KEYS,
 };
 use flashrail_core::ai::chat::{
-    AiDone, AiSaid, AiUsed, AiUsing, Finished, Spent, Step, Summary, Turn, Used,
+    AiDone, AiSaid, AiUsed, AiUsing, Answerer, Finished, Spent, Step, Summary, Turn, Used,
 };
+use flashrail_core::ai::provider::Provider;
 use flashrail_core::ai::openai::{Attached, Part};
 use flashrail_core::clipboard::commands::RawDetail;
 use flashrail_core::clipboard::kind::Kind;
@@ -764,6 +768,119 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     });
                 });
 
+                let named = two_keys(true, false);
+                let both = [
+                    ("c1", "google", "gemini-3.8-flash"),
+                    ("c2", SECOND_KEY_ID, "gemini-3.8-pro"),
+                    ("c3", SECOND_KEY_ID, "gemini-3.8-flash"),
+                    ("c4", "google", "gemini-3.8-flash-lite"),
+                ];
+                let _ = a_win.update(cx, |_, _, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.ready = named.ready();
+                        v.conversations = named.rows("c1", &both);
+                        v.turns = plain_turns();
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                record(a_hwnd, "07p_ask_two_keys_rail_dark");
+
+                *ask_task.choices.lock().unwrap_or_else(|p| p.into_inner()) = named.choices();
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| v.toggle_picker(false, window, cx));
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+                record(a_hwnd, "07q_ask_two_keys_picker_dark");
+
+                let refused = two_keys(true, true);
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.toggle_picker(false, window, cx);
+                        v.conversations = refused.rows("c1", &both);
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                record(a_hwnd, "07r_ask_two_keys_fix_dark");
+
+                let pasted = two_keys(false, false);
+                *ask_task
+                    .key_check_held
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = None;
+                *ask_task.key_check.lock().unwrap_or_else(|p| p.into_inner()) = pasted.pasted_check();
+                let second = format!("AIza{}B2c3", "y".repeat(31));
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.conversations = pasted.rows(
+                            "c1",
+                            &[
+                                ("c1", "google", "gemini-3.8-flash"),
+                                ("c2", "google", "gemini-3.8-pro"),
+                                ("c4", "google", "gemini-3.8-flash-lite"),
+                            ],
+                        );
+                        v.compose(&second, window, cx);
+                        v.send(window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| v.press_banner(0, window, cx));
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+                record(a_hwnd, "07s_ask_pasted_second_key_dark");
+
+                let unnamed = two_keys(false, false);
+                let mut roomy = None;
+                let _ = a_win.update(cx, |_, window, cx| {
+                    roomy = Some(window.viewport_size());
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.press_banner(1, window, cx);
+                        v.conversations = unnamed.rows(
+                            "c1",
+                            &[
+                                ("c1", "google", LONG_MODEL_ID),
+                                ("c2", SECOND_KEY_ID, LONG_MODEL_ID),
+                                ("c4", "google", "gemini-3.8-flash"),
+                            ],
+                        );
+                        cx.notify();
+                    });
+                    window.resize(gpui_kit::size(
+                        gpui_kit::px(crate::ui::ask::ASK_LEAST.0 as f32),
+                        gpui_kit::px(crate::ui::ask::ASK_LEAST.1 as f32),
+                    ));
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(600))
+                    .await;
+                record(a_hwnd, "07t_ask_long_model_narrow_dark");
+                let _ = a_win.update(cx, |_, window, cx| {
+                    if let Some(roomy) = roomy {
+                        window.resize(roomy);
+                    }
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.ready = shot_ready();
+                        v.conversations = health_rows("c1");
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+
                 // 08: AI Chat Approval Card (Frost Light)
                 let shown_light = flashrail_core::summon::apply_backdrop(
                     a_hwnd,
@@ -1194,6 +1311,7 @@ fn health_rows(open: &str) -> Vec<Summary> {
             local: false,
             effort: String::new(),
             band: None,
+            key: String::new(),
         }),
         pinned: false,
     })
@@ -1297,6 +1415,7 @@ fn shot_choices(many: bool) -> Choices {
         .map(|offer| Choice {
             provider_id: "google".into(),
             offer,
+            key: String::new(),
         });
     Choices {
         recent: recent.into_iter().collect(),
@@ -1307,6 +1426,8 @@ fn shot_choices(many: bool) -> Choices {
                 tail: "x7Qa".into(),
                 status: "Works".into(),
                 offers: google,
+                label: String::new(),
+                key: String::new(),
             },
             ChoiceGroup {
                 provider_id: "openai".into(),
@@ -1314,6 +1435,8 @@ fn shot_choices(many: bool) -> Choices {
                 tail: "m2Fd".into(),
                 status: "Works".into(),
                 offers: openai,
+                label: String::new(),
+                key: String::new(),
             },
         ],
         footer: words::footer_this_chat(),
@@ -1335,6 +1458,8 @@ fn shot_empty_choices() -> Choices {
                 shot_offer("gpt-5.2", "GPT-5.2", words::key_not_working(), None, false),
                 shot_offer("gpt-5.2-mini", "GPT-5.2 mini", words::key_not_working(), None, false),
             ],
+            label: String::new(),
+            key: String::new(),
         }],
         footer: words::footer_this_chat(),
         empty: Some(words::nothing_pickable()),
@@ -1438,6 +1563,240 @@ fn multi_turn_for_edit() -> Vec<Turn> {
         parts: Vec::new(),
     });
     turns
+}
+
+const SECOND_KEY_ID: &str = "google-1797400000";
+const LONG_MODEL_ID: &str = "gemini-3.8-flash-thinking-preview-12-2026";
+
+/// Two Google keys and the facts the core holds for them: the first unnamed, the second named
+/// Work when `named`; `refused` has Google refuse the first.
+struct TwoKeys {
+    providers: Vec<Provider>,
+    facts: BTreeMap<String, KeyFacts>,
+}
+
+fn google_key_of(id: &str, name: &str, key: String) -> Provider {
+    let mut provider = flashrail_core::ai::provider::KNOWN
+        .iter()
+        .find(|known| known.id == "google")
+        .map(|known| known.provider())
+        .unwrap_or_default();
+    provider.id = id.to_string();
+    if !name.is_empty() {
+        provider.name = name.to_string();
+    }
+    provider.api_key = key;
+    provider.model = "gemini-3.8-flash".into();
+    provider
+}
+
+fn two_keys(named: bool, refused: bool) -> TwoKeys {
+    let listing = Listing {
+        models: [
+            ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+            ("gemini-3.8-pro", "Gemini 3.8 Pro"),
+            ("gemini-3.8-flash-lite", "Gemini 3.8 Flash-Lite"),
+            (LONG_MODEL_ID, "Gemini 3.8 Flash Thinking Preview 12-2026"),
+        ]
+        .into_iter()
+        .map(|(id, name)| ListedModel {
+            id: id.to_string(),
+            name: name.to_string(),
+            chat: plans::google_chats(id),
+            ..ListedModel::default()
+        })
+        .collect(),
+        ..Listing::default()
+    };
+    let providers = vec![
+        google_key_of("google", "", format!("AIza{}x7Qa", "x".repeat(31))),
+        google_key_of(
+            SECOND_KEY_ID,
+            if named { "Work" } else { "" },
+            format!("AIza{}B2c3", "y".repeat(31)),
+        ),
+    ];
+    let facts = providers
+        .iter()
+        .map(|provider| {
+            let verdict = if refused && provider.id == "google" {
+                Verdict::NotAccepted
+            } else {
+                Verdict::Accepted
+            };
+            (
+                provider.id.clone(),
+                KeyFacts {
+                    verdict: Some(verdict),
+                    listing: Some(listing.clone()),
+                    ..KeyFacts::default()
+                },
+            )
+        })
+        .collect();
+    TwoKeys { providers, facts }
+}
+
+impl TwoKeys {
+    fn who(&self, provider: &str, model: &str) -> Option<Who> {
+        let answerer = Answerer {
+            provider: provider.to_string(),
+            model: model.to_string(),
+            effort: None,
+        };
+        health::who(&HealthInputs {
+            answerer: Some(&answerer),
+            default: self.providers.first(),
+            providers: &self.providers,
+            facts: &self.facts,
+            today: flashrail_core::dates::today(),
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs() as i64),
+            scoped_to_default: false,
+            offers: None,
+        })
+    }
+
+    /// The rail's conversations, each `(id, key, model)`, `open` the one open.
+    fn rows(&self, open: &str, on: &[(&str, &str, &str)]) -> Vec<Summary> {
+        let titles = [
+            ("c1", "Zero-copy PNG decoding in GPUI", 180),
+            ("c2", "Explain Windows DWM extended bounds", 5_400),
+            ("c3", "SQLite FTS5 prefix query tuning", 100_000),
+            ("c4", "Draft release notes for FlashRail", 420_000),
+        ];
+        on.iter()
+            .filter_map(|(id, provider, model)| {
+                let (_, title, age) = titles.iter().find(|(at, _, _)| at == id)?;
+                Some(Summary {
+                    id: (*id).to_string(),
+                    title: (*title).to_string(),
+                    replies: 2,
+                    age: *age,
+                    open: *id == open,
+                    who: self.who(provider, model),
+                    pinned: false,
+                })
+            })
+            .collect()
+    }
+
+    fn ready(&self) -> Ready {
+        Ready {
+            ready: true,
+            id: "google".into(),
+            name: Service::Google.name().into(),
+            model: "Gemini 3.8 Flash".into(),
+            kind: "key".into(),
+            key: naming::key_names(&self.providers)
+                .remove("google")
+                .map(|name| name.key)
+                .unwrap_or_default(),
+            ..Ready::default()
+        }
+    }
+
+    fn offers_of(&self, provider: &Provider) -> Vec<ModelOffer> {
+        let facts = self.facts.get(&provider.id);
+        let Some(listing) = facts.and_then(|facts| facts.listing.clone()) else {
+            return Vec::new();
+        };
+        offers::build(&OfferInputs {
+            service: Service::Google,
+            provider,
+            listing: &listing,
+            facts,
+            usage: None,
+            today: flashrail_core::dates::today(),
+        })
+        .into_iter()
+        .filter(|offer| offer.group != Group::NotForChat)
+        .map(|mut offer| {
+            offer.default &= provider.id == "google";
+            offer
+        })
+        .collect()
+    }
+
+    /// What the picker offers the two keys, the way the core's choices group them.
+    fn choices(&self) -> Choices {
+        let mut names = naming::key_names(&self.providers);
+        let groups: Vec<ChoiceGroup> = self
+            .providers
+            .iter()
+            .map(|provider| {
+                let name = names.remove(&provider.id).unwrap_or_else(|| {
+                    naming::key_name(provider, &self.providers)
+                });
+                ChoiceGroup {
+                    provider_id: provider.id.clone(),
+                    name: name.title,
+                    tail: recognize::tail(&provider.api_key),
+                    status: "Works".into(),
+                    offers: self.offers_of(provider),
+                    label: name.label,
+                    key: name.key,
+                }
+            })
+            .collect();
+        let recent = [("google", "gemini-3.8-flash"), (SECOND_KEY_ID, "gemini-3.8-pro")]
+            .into_iter()
+            .filter_map(|(provider, model)| {
+                let group = groups.iter().find(|group| group.provider_id == provider)?;
+                let offer = group.offers.iter().find(|offer| offer.id == model)?;
+                Some(Choice {
+                    provider_id: provider.to_string(),
+                    offer: offer.clone(),
+                    key: group.key.clone(),
+                })
+            })
+            .collect();
+        Choices {
+            recent,
+            groups,
+            footer: words::footer_this_chat(),
+            empty: None,
+            effort: None,
+        }
+    }
+
+    /// A key pasted beside the first, as the core answers its check.
+    fn pasted_check(&self) -> KeyCheck {
+        let names = naming::key_names(&self.providers);
+        let first = names.get("google").cloned();
+        let second = self.providers.iter().find(|provider| provider.id == SECOND_KEY_ID);
+        let offers = second.map(|provider| self.offers_of(provider)).unwrap_or_default();
+        let suggested = offers::suggest(&offers, Service::Google).cloned();
+        KeyCheck {
+            service: Some(Service::Google),
+            verdict: Verdict::Accepted,
+            words: words::beside(
+                Service::Google,
+                &first.as_ref().map(|name| name.mention.clone()).unwrap_or_default(),
+            ),
+            saved: true,
+            provider_id: Some(SECOND_KEY_ID.into()),
+            tail: second.map(|provider| recognize::tail(&provider.api_key)).unwrap_or_default(),
+            buttons: vec![
+                KeyButton::UseForNewChats {
+                    provider_id: SECOND_KEY_ID.into(),
+                    model: suggested.as_ref().map(|offer| offer.id.clone()).unwrap_or_default(),
+                    name: words::this_key(),
+                    model_name: suggested.map(|offer| offer.name).unwrap_or_default(),
+                },
+                KeyButton::NameKey {
+                    provider_id: SECOND_KEY_ID.into(),
+                },
+                KeyButton::ReplaceInstead {
+                    provider_id: SECOND_KEY_ID.into(),
+                    old_id: "google".into(),
+                    old: first.map(|name| name.key).unwrap_or_default(),
+                },
+            ],
+            offers,
+        }
+    }
 }
 
 /// A short exchange in ordinary sentences, for a conversation shown under its banner.

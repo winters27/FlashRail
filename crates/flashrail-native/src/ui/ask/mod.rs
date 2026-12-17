@@ -193,6 +193,8 @@ const BIN_WIDTH: f32 = 28.0;
 const BIN_GLYPH: f32 = 12.0;
 const PLUS_TILE: f32 = 16.0;
 const PLUS_TILE_RADIUS: f32 = 3.0;
+const WHO_KEY_MAX: f32 = 140.0;
+const RAIL_KEY_MAX: f32 = 110.0;
 /// How long a bin pressed once waits for the second press before it lets go.
 const FORGET_ARMED: Duration = Duration::from_secs(4);
 
@@ -798,6 +800,7 @@ pub struct AskView {
     picker_focus_sub: Option<Subscription>,
     pasted: Option<Pasted>,
     key_rounds: u64,
+    replace_armings: u64,
     banner_focus: Vec<FocusHandle>,
     banner_cause: Option<(Option<String>, bool, Option<Health>)>,
     fix_focus: Option<String>,
@@ -1021,6 +1024,7 @@ impl AskView {
             picker_focus_sub: None,
             pasted: None,
             key_rounds: 0,
+            replace_armings: 0,
             banner_focus: Vec::new(),
             banner_cause: None,
             fix_focus: None,
@@ -1572,10 +1576,13 @@ impl AskView {
     }
 
     fn show_screened(&mut self, screened: Screened, only_key: bool, cx: &mut Context<Self>) {
-        let same = self
-            .pasted
-            .as_ref()
-            .is_some_and(|pasted| pasted.screened.key == screened.key);
+        let same = self.pasted.as_ref().is_some_and(|pasted| {
+            pasted.screened.key == screened.key
+                && matches!(
+                    pasted.check,
+                    standing::Check::Idle | standing::Check::Checking { .. }
+                )
+        });
         if !same {
             self.hold_pasted(screened, only_key);
         }
@@ -1910,6 +1917,9 @@ impl AskView {
     /// the preferences or to the keys and what they know reads again who answers, how each
     /// conversation stands, what has been spent, and what the open picker offers.
     pub fn apply_changes(&mut self, changes: AskChanges, cx: &mut Context<Self>) {
+        if let Some(preferences) = &changes.preferences {
+            self.drop_kept_banner(Some(&preferences.ai.providers));
+        }
         if changes.preferences.is_some() || changes.catalog.is_some() {
             self.refresh_ready(cx);
             if !self.embedded {
@@ -2767,6 +2777,7 @@ impl AskView {
         self.failed = None;
         self.last_prompt = None;
         self.armed_delete = None;
+        self.drop_kept_banner(None);
         if self.in_flight_turn {
             self.queued_action = Some((QueuedAction::New, gen));
         } else {
@@ -2799,6 +2810,7 @@ impl AskView {
         self.failed = None;
         self.last_prompt = None;
         self.armed_delete = None;
+        self.drop_kept_banner(None);
         if self.in_flight_turn {
             self.queued_action = Some((QueuedAction::Resume(id), gen));
         } else {
@@ -2829,6 +2841,7 @@ impl AskView {
             self.sidebar_selected = None;
         }
         if was_open {
+            self.drop_kept_banner(None);
             self.load_gen = self.load_gen.wrapping_add(1);
             let gen = self.load_gen;
             self.shown_chat = None;
@@ -3218,7 +3231,7 @@ impl AskView {
             if self.stop() {
                 return true;
             }
-            if self.disarm_forget() {
+            if self.disarm_forget() || self.disarm_replace() {
                 cx.notify();
                 return true;
             }
@@ -3524,12 +3537,13 @@ impl AskView {
             .map_or_else(|| where_from(&self.ready).to_string(), |who| who.place.clone())
     }
 
-    fn answerer(&self) -> Option<(String, String, bool)> {
+    fn answerer(&self) -> Option<(String, String, bool, String)> {
         if let Some(who) = self.open_summary().and_then(|summary| summary.who.as_ref()) {
             return Some((
                 who.provider_id.clone(),
                 who.model_name.clone(),
                 who.standing.health == Health::Works,
+                who.key.clone(),
             ));
         }
         if !self.ready.ready && self.ready.id.is_empty() {
@@ -3545,7 +3559,12 @@ impl AskView {
             .standing
             .as_ref()
             .is_none_or(|standing| standing.health == Health::Works);
-        Some((self.ready.id.clone(), model, works && self.ready.ready))
+        Some((
+            self.ready.id.clone(),
+            model,
+            works && self.ready.ready,
+            self.ready.key.clone(),
+        ))
     }
 
     /// The provider's mark `size` across in `ink`.
@@ -3583,7 +3602,7 @@ impl AskView {
             .flex()
             .items_center()
             .gap(px(8.0));
-        if let Some((provider, model, works)) = answerer {
+        if let Some((provider, model, works, key)) = answerer {
             let place = self.place();
             let pip = if works {
                 Some(
@@ -3609,9 +3628,37 @@ impl AskView {
                 .child(
                     div()
                         .min_w_0()
-                        .truncate()
-                        .text_color(t.text_primary)
-                        .child(model),
+                        .flex()
+                        .items_baseline()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .debug_selector(|| "ask-who-model".to_string())
+                                .min_w_0()
+                                .truncate()
+                                .text_color(t.text_primary)
+                                .child(model),
+                        )
+                        .when(!key.is_empty(), |cluster| {
+                            cluster
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(MICRO_TEXT))
+                                        .text_color(t.text_muted)
+                                        .child("\u{b7}"),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "ask-who-key".to_string())
+                                        .flex_none()
+                                        .max_w(px(WHO_KEY_MAX))
+                                        .truncate()
+                                        .text_size(px(MICRO_TEXT))
+                                        .text_color(t.text_muted)
+                                        .child(key),
+                                )
+                        }),
                 )
                 .when(!place.is_empty(), |content| {
                     content.child(
@@ -3939,7 +3986,27 @@ impl AskView {
             if works {
                 line = line
                     .child(self.ai_mark(&who.provider_id, CHIP_MARK, t.text_muted))
-                    .child(div().min_w_0().truncate().child(who.line.clone()));
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(div().min_w_0().truncate().child(who.line.clone()))
+                            .when(!who.key.is_empty(), |cluster| {
+                                let selector = format!("ask-conv-key-{}", row.id);
+                                cluster
+                                    .child(div().flex_none().child("\u{b7}"))
+                                    .child(
+                                        div()
+                                            .debug_selector(move || selector.clone())
+                                            .flex_none()
+                                            .max_w(px(RAIL_KEY_MAX))
+                                            .truncate()
+                                            .child(who.key.clone()),
+                                    )
+                            }),
+                    );
             } else {
                 let fix_id = row.id.clone();
                 let fix_key = SharedString::from(format!("ask-fix-{}", row.id));
@@ -5449,7 +5516,7 @@ impl AskView {
     /// What the composer's chip names: the model (and shown effort when offered), or what to do first.
     pub fn whom(&self) -> String {
         match self.answerer() {
-            Some((_, model, _)) => chip_label(&model, &self.answerer_effort()),
+            Some((_, model, _, _)) => chip_label(&model, &self.answerer_effort()),
             None if self.ready_loaded => "Set up AI Chat".to_string(),
             None => "Loading...".to_string(),
         }
@@ -5470,11 +5537,11 @@ impl AskView {
             t.text_secondary
         };
         let (model, effort) = match &answerer {
-            Some((_, model, _)) => (model.clone(), self.answerer_effort()),
+            Some((_, model, _, _)) => (model.clone(), self.answerer_effort()),
             None if self.ready_loaded => ("Set up AI Chat".to_string(), String::new()),
             None => ("Loading...".to_string(), String::new()),
         };
-        let mark = answerer.as_ref().and_then(|(provider, _, works)| {
+        let mark = answerer.as_ref().and_then(|(provider, _, works, _)| {
             if *works {
                 Some(self.ai_mark(provider, CHIP_MARK, ink).into_any_element())
             } else {

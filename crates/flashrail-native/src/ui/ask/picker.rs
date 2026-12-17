@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::{
-    words, Choices, EffortBand, ModelOffer, Surface, SETTINGS_KEYS,
+    words, ChoiceGroup, Choices, EffortBand, ModelOffer, Surface, SETTINGS_KEYS,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -23,6 +23,8 @@ use crate::ui::theme;
 const WIDTH: f32 = 340.0;
 const ROW_HEIGHT: f32 = 44.0;
 const HEAD_HEIGHT: f32 = 26.0;
+const HEAD_GAP_TOP: f32 = 8.0;
+const HEAD_PAD_TOP: f32 = 6.0;
 const SEARCH_HEIGHT: f32 = 30.0;
 const FOOT_HEIGHT: f32 = 32.0;
 const RADIUS: f32 = 12.0;
@@ -64,6 +66,7 @@ const BAND_COMPACT_HEIGHT: f32 = 560.0;
 pub struct PickerRow {
     pub provider_id: String,
     pub offer: ModelOffer,
+    pub key: String,
 }
 
 enum Line {
@@ -71,8 +74,9 @@ enum Line {
         title: String,
         provider_id: Option<String>,
         tail: String,
+        key: String,
     },
-    Row(usize),
+    Row(usize, bool),
 }
 
 /// The picker while it is open: what the core offered, the row the keyboard is on and what the
@@ -124,36 +128,52 @@ impl Picker {
             || offer.id.to_lowercase().contains(&needle)
     }
 
+    fn key_matches(&self, group: &ChoiceGroup) -> bool {
+        let needle = self.query.trim().to_lowercase();
+        !needle.is_empty()
+            && ((!group.label.is_empty() && group.label.to_lowercase().contains(&needle))
+                || (!group.tail.is_empty() && group.tail.to_lowercase() == needle))
+    }
+
     fn layout(&self) -> (Vec<PickerRow>, Vec<Line>) {
         let mut rows = Vec::new();
         let mut lines = Vec::new();
         let Some(choices) = &self.choices else {
             return (rows, lines);
         };
+        let found_key = |provider_id: &str| {
+            choices
+                .groups
+                .iter()
+                .any(|group| group.provider_id == provider_id && self.key_matches(group))
+        };
         let recent: Vec<_> = choices
             .recent
             .iter()
-            .filter(|choice| self.matches(&choice.offer))
+            .filter(|choice| self.matches(&choice.offer) || found_key(&choice.provider_id))
             .collect();
         if !recent.is_empty() {
             lines.push(Line::Head {
                 title: RECENT.to_string(),
                 provider_id: None,
                 tail: String::new(),
+                key: String::new(),
             });
             for choice in recent {
-                lines.push(Line::Row(rows.len()));
+                lines.push(Line::Row(rows.len(), true));
                 rows.push(PickerRow {
                     provider_id: choice.provider_id.clone(),
                     offer: choice.offer.clone(),
+                    key: choice.key.clone(),
                 });
             }
         }
         for group in &choices.groups {
+            let whole = self.key_matches(group);
             let offers: Vec<_> = group
                 .offers
                 .iter()
-                .filter(|offer| self.matches(offer))
+                .filter(|offer| whole || self.matches(offer))
                 .collect();
             if offers.is_empty() {
                 continue;
@@ -162,12 +182,14 @@ impl Picker {
                 title: group.name.clone(),
                 provider_id: Some(group.provider_id.clone()),
                 tail: group.tail.clone(),
+                key: group.key.clone(),
             });
             for offer in offers {
-                lines.push(Line::Row(rows.len()));
+                lines.push(Line::Row(rows.len(), false));
                 rows.push(PickerRow {
                     provider_id: group.provider_id.clone(),
                     offer: offer.clone(),
+                    key: group.key.clone(),
                 });
             }
         }
@@ -214,7 +236,7 @@ impl Picker {
         };
         if let Some(line) = lines
             .iter()
-            .position(|line| matches!(line, Line::Row(at) if *at == row))
+            .position(|line| matches!(line, Line::Row(at, _) if *at == row))
         {
             self.scroll.scroll_to_item(line);
         }
@@ -223,10 +245,11 @@ impl Picker {
     fn jump_to_typed(&mut self) {
         let typed = self.typed.to_lowercase();
         let (rows, lines) = self.layout();
-        if let Some(at) = rows
-            .iter()
-            .position(|row| row.offer.pickable && row.offer.name.to_lowercase().starts_with(&typed))
-        {
+        if let Some(at) = rows.iter().position(|row| {
+            row.offer.pickable
+                && (row.offer.name.to_lowercase().starts_with(&typed)
+                    || (!row.key.is_empty() && row.key.to_lowercase().starts_with(&typed)))
+        }) {
             self.highlighted = Some(at);
             self.reveal(&lines);
         }
@@ -834,6 +857,9 @@ impl AskView {
         }
         let for_default = self.picker.as_ref().is_some_and(|picker| picker.for_default);
         self.close_picker(window, cx);
+        if self.kept_banner_provider() == Some(row.provider_id.as_str()) {
+            self.drop_kept_banner(None);
+        }
         let conversation = if for_default {
             None
         } else {
@@ -953,16 +979,24 @@ impl AskView {
                 if let Some(empty) = &choices.empty {
                     list.push(self.picker_empty(empty.clone(), &picker.add_focus, window, cx));
                 }
-                for line in &lines {
+                for (idx, line) in lines.iter().enumerate() {
                     match line {
                         Line::Head {
                             title,
                             provider_id,
                             tail,
-                        } => list.push(self.picker_head(title, provider_id.as_deref(), tail)),
-                        Line::Row(at) => list.push(self.picker_row(
+                            key,
+                        } => list.push(self.picker_head(
+                            title,
+                            provider_id.as_deref(),
+                            tail,
+                            key,
+                            idx == 0,
+                        )),
+                        Line::Row(at, recent) => list.push(self.picker_row(
                             *at,
                             &rows[*at],
+                            *recent,
                             picker.highlighted == Some(*at),
                             band_focused,
                             cx,
@@ -1184,7 +1218,14 @@ impl AskView {
             .into_any_element()
     }
 
-    fn picker_head(&self, title: &str, provider_id: Option<&str>, tail: &str) -> AnyElement {
+    fn picker_head(
+        &self,
+        title: &str,
+        provider_id: Option<&str>,
+        tail: &str,
+        key: &str,
+        first: bool,
+    ) -> AnyElement {
         let t = self.tokens;
         let mark = provider_id.map(|id| {
             let rgb = t.text_secondary.to_rgb();
@@ -1200,8 +1241,21 @@ impl AskView {
             );
             gpui_kit::img(picture).size(px(MARK)).flex_none()
         });
+        let sub = if !tail.is_empty() {
+            words::key_ending(tail)
+        } else if !key.is_empty() {
+            key.to_string()
+        } else {
+            String::new()
+        };
         div()
-            .h(px(HEAD_HEIGHT))
+            .h(px(if first { HEAD_HEIGHT } else { HEAD_HEIGHT + HEAD_PAD_TOP }))
+            .when(!first, |head| {
+                head.mt(px(HEAD_GAP_TOP))
+                    .pt(px(HEAD_PAD_TOP))
+                    .border_t_1()
+                    .border_color(theme::hairline(t.light))
+            })
             .px(px(ROW_INSET))
             .flex_none()
             .flex()
@@ -1212,12 +1266,12 @@ impl AskView {
             .text_color(t.text_muted)
             .children(mark)
             .child(div().min_w_0().truncate().child(title.to_string()))
-            .when(!tail.is_empty(), |head| {
+            .when(!sub.is_empty(), |head| {
                 head.child(
                     div()
                         .flex_none()
                         .font_weight(FontWeight::NORMAL)
-                        .child(words::key_ending(tail)),
+                        .child(sub),
                 )
             })
             .into_any_element()
@@ -1238,7 +1292,7 @@ impl AskView {
             self.ready.model.clone()
         } else {
             self.answerer()
-                .map(|(_, model, _)| model)
+                .map(|(_, model, _, _)| model)
                 .unwrap_or_default()
         };
         let heading = if model_name.is_empty() {
@@ -1417,6 +1471,7 @@ impl AskView {
         &self,
         at: usize,
         row: &PickerRow,
+        recent: bool,
         highlighted: bool,
         band_focused: bool,
         cx: &mut Context<Self>,
@@ -1424,7 +1479,16 @@ impl AskView {
         let t = self.tokens;
         let colours = theme::colours_of(&self.look);
         let pickable = row.offer.pickable;
-        let name = SharedString::from(format!("{}, {}", row.offer.name, row.offer.label));
+        let name = SharedString::from(if row.key.is_empty() {
+            format!("{}, {}", row.offer.name, row.offer.label)
+        } else {
+            format!("{} \u{b7} {}, {}", row.offer.name, row.key, row.offer.label)
+        });
+        let second = match (recent && !row.key.is_empty(), row.offer.detail.is_empty()) {
+            (true, true) => row.key.clone(),
+            (true, false) => format!("{} \u{b7} {}", row.key, row.offer.detail),
+            (false, _) => row.offer.detail.clone(),
+        };
         let key = SharedString::from(format!("ask-picker-row-{at}"));
         let hovered = self.is_hovered(&key);
         div()
@@ -1492,14 +1556,14 @@ impl AskView {
                             .child(row.offer.label.clone()),
                     ),
             )
-            .when(!row.offer.detail.is_empty(), |row_el| {
+            .when(!second.is_empty(), |row_el| {
                 row_el.child(
                     div()
                         .w_full()
                         .truncate()
                         .text_size(px(SMALL_TEXT))
                         .text_color(t.text_muted)
-                        .child(row.offer.detail.clone()),
+                        .child(second),
                 )
             })
             .into_any_element()

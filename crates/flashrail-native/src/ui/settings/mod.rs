@@ -789,6 +789,16 @@ impl SettingsView {
         panels::ai_keys::instructions_event(self, event, window, cx);
     }
 
+    /// Runs one name-field event through the same rules the open name field's own events follow.
+    pub fn ai_name_event(
+        &mut self,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        panels::ai_keys::naming_event(self, event, window, cx);
+    }
+
     /// Current scroll offset (for headless `M6` scroll verification).
     pub fn scroll_offset_y(&self) -> f32 {
         f32::from(self.scroll_handle.offset().y)
@@ -3318,6 +3328,14 @@ impl SettingsView {
             self.panels.ext_pref_revealed = false;
             window.focus(&self.focus_handle, cx);
             cx.notify();
+            return true;
+        }
+
+        if self.active == PanelId::Ai
+            && self.panels.ai.naming.is_some()
+            && matches!(key_lower.as_str(), "escape" | "esc")
+        {
+            panels::ai_keys::close_naming(self, true, window, cx);
             return true;
         }
 

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use chrono::TimeZone;
 
 use super::effort;
+use super::naming::{self, KeyName};
 use super::offers::{self, OfferInputs};
 use super::{
     listing, model_key, plans, recognize, settings_key, words, Access, Fix, FixAction, Health, KeyFacts, ModelOffer,
@@ -153,7 +154,7 @@ fn provider_name(target: &Target) -> String {
     match target.provider {
         Some(provider) if !provider.name.trim().is_empty() => provider.name.clone(),
         Some(provider) => Service::of(provider).name().to_string(),
-        None => target.provider_id.clone(),
+        None => naming::name_of_id(&target.provider_id),
     }
 }
 
@@ -182,6 +183,26 @@ fn is_free(access: &Access) -> bool {
     matches!(access, Access::Free { .. } | Access::Local | Access::Included | Access::FreeOrPaid)
 }
 
+/// The key can no longer ask this model: a limit not yet over, or a refusal learned for it.
+fn held_back(inputs: &HealthInputs, provider: &Provider, offer: &ModelOffer) -> bool {
+    let key = model_key(&offer.id);
+    facts_for(inputs, provider).is_some_and(|facts| {
+        facts.refused.contains_key(&key) || facts.limited_until.get(&key).is_some_and(|until| *until > inputs.now)
+    })
+}
+
+fn offers_of(inputs: &HealthInputs, provider: &Provider) -> Vec<ModelOffer> {
+    let built = match inputs.offers {
+        Some(all) => all.get(&provider.id).cloned(),
+        None => built_offers(inputs, provider),
+    };
+    built
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|offer| !held_back(inputs, provider, offer))
+        .collect()
+}
+
 fn suggestion(
     inputs: &HealthInputs,
     providers: &[&Provider],
@@ -189,44 +210,75 @@ fn suggestion(
     free_only: bool,
 ) -> Option<(String, ModelOffer)> {
     for provider in providers {
-        let service = Service::of(provider);
-        let built = match inputs.offers {
-            Some(all) => all.get(&provider.id).cloned(),
-            None => built_offers(inputs, provider),
-        };
-        let Some(built) = built else {
-            continue;
-        };
-        let kept: Vec<ModelOffer> = built
+        let kept: Vec<ModelOffer> = offers_of(inputs, provider)
             .into_iter()
             .filter(|offer| skip.is_none_or(|(id, model)| !(provider.id == id && model_key(&offer.id) == model)))
             .filter(|offer| !free_only || is_free(&offer.access))
             .collect();
-        if let Some(offer) = offers::suggest(&kept, service) {
+        if let Some(offer) = offers::suggest(&kept, Service::of(provider)) {
             return Some((provider.id.clone(), offer.clone()));
         }
     }
     None
 }
 
-fn continue_fix(found: Option<(String, ModelOffer)>, scoped: bool) -> Option<Fix> {
+/// Where a chat, or new chats, carry on once their key can no longer answer at all (removed,
+/// refused, or unable to chat): the same model on another key of the same keyed service first,
+/// then the suggestion over that service's keys, then over the rest of `among`, each in order.
+/// Any other service takes the suggestion over `among`.
+pub fn continuation(
+    inputs: &HealthInputs,
+    chat_model: &str,
+    service: Option<Service>,
+    among: &[&Provider],
+) -> Option<(String, ModelOffer)> {
+    let Some(service) = service.filter(|service| Service::KEYED.contains(service)) else {
+        return suggestion(inputs, among, None, false);
+    };
+    let (same, rest): (Vec<&Provider>, Vec<&Provider>) =
+        among.iter().copied().partition(|provider| Service::of(provider) == service);
+    let own = model_key(chat_model);
+    if !own.is_empty() {
+        for provider in &same {
+            if let Some(offer) = offers_of(inputs, provider)
+                .into_iter()
+                .find(|offer| model_key(&offer.id) == own && offers::qualifies(offer))
+            {
+                return Some((provider.id.clone(), offer));
+            }
+        }
+    }
+    suggestion(inputs, &same, None, false).or_else(|| suggestion(inputs, &rest, None, false))
+}
+
+fn continue_fix(found: Option<(String, ModelOffer)>, scoped: bool, names: &BTreeMap<String, KeyName>) -> Option<Fix> {
     let (provider, offer) = found?;
     let cost = offer.rate.map(|rate| offers::question_cost(rate, None));
     let model = offer.id.clone();
+    let name = words::model_on_key(&offer.name, names.get(&provider).and_then(|name| name.qualifier.as_ref()));
     Some(if scoped {
         let note = words::access_note(&offer.access, cost);
-        Fix { label: words::use_for_new_chats(&offer.name, note.as_deref()), action: FixAction::SetDefault { provider, model } }
+        Fix { label: words::use_for_new_chats(&name, note.as_deref()), action: FixAction::SetDefault { provider, model } }
     } else {
         let note = words::continue_note(&offer.access, cost);
-        Fix { label: words::continue_with(&offer.name, note.as_deref()), action: FixAction::Switch { provider, model } }
+        Fix { label: words::continue_with(&name, note.as_deref()), action: FixAction::Switch { provider, model } }
     })
+}
+
+/// The service a target's key belongs to: its configured key's, else the one its id names.
+fn target_service(target: &Target) -> Option<Service> {
+    target.provider.map(Service::of).or_else(|| Service::of_id(&target.provider_id))
 }
 
 fn fixes(inputs: &HealthInputs, health: Health, target: Option<&Target>, scoped: bool) -> Vec<Fix> {
     let add_a_key = || Fix { label: words::add_a_key(), action: FixAction::OpenSettings { section: SETTINGS_KEYS.to_string() } };
     let choose = || Fix { label: words::choose_another_model(), action: FixAction::OpenPicker };
+    let names = naming::key_names(inputs.providers);
+    let continuing = |found: Option<(String, ModelOffer)>| continue_fix(found, scoped, &names);
     let own_id = target.map(|target| target.provider_id.as_str()).unwrap_or_default();
     let own_model = target.map(|target| model_key(&target.model)).unwrap_or_default();
+    let chat_model = target.map(|target| target.model.as_str()).unwrap_or_default();
+    let own_service = target.and_then(target_service);
     let service = target.and_then(|target| target.provider).map(Service::of);
     let everyone: Vec<&Provider> = inputs.providers.iter().collect();
     let others: Vec<&Provider> = inputs.providers.iter().filter(|provider| provider.id != own_id).collect();
@@ -250,18 +302,18 @@ fn fixes(inputs: &HealthInputs, health: Health, target: Option<&Target>, scoped:
             }),
             Some(add_a_key()),
         ],
-        Health::KeyRemoved => vec![continue_fix(suggestion(inputs, &everyone, None, false), scoped), Some(add_a_key())],
+        Health::KeyRemoved => vec![continuing(continuation(inputs, chat_model, own_service, &everyone)), Some(add_a_key())],
         Health::KeyRejected => vec![
             Some(Fix { label: words::check_key(), action: FixAction::OpenSettings { section: settings_key(own_id) } }),
-            continue_fix(suggestion(inputs, &others, None, false), scoped),
+            continuing(continuation(inputs, chat_model, own_service, &others)),
         ],
-        Health::NoCredit => vec![billing(words::add_credit()), continue_fix(suggestion(inputs, &everyone, None, true), scoped)],
-        Health::SpendLimit => vec![billing(words::change_limit()), continue_fix(suggestion(inputs, &everyone, None, true), scoped)],
+        Health::NoCredit => vec![billing(words::add_credit()), continuing(suggestion(inputs, &everyone, None, true))],
+        Health::SpendLimit => vec![billing(words::change_limit()), continuing(suggestion(inputs, &everyone, None, true))],
         Health::NotOnPlan | Health::DailyLimit => {
-            vec![continue_fix(suggestion(inputs, &own_first, skip_own, true), scoped), Some(choose())]
+            vec![continuing(suggestion(inputs, &own_first, skip_own, true)), Some(choose())]
         }
         Health::Retired | Health::NotFound => {
-            vec![continue_fix(suggestion(inputs, &own_first, skip_own, false), scoped), Some(choose())]
+            vec![continuing(suggestion(inputs, &own_first, skip_own, false)), Some(choose())]
         }
         Health::NotListed => vec![Some(choose())],
     };
@@ -279,6 +331,13 @@ fn standing_of(inputs: &HealthInputs, target: Option<&Target>) -> Standing {
     let scoped = inputs.scoped_to_default || inputs.answerer.is_none();
     let (health, learned_at) = health_of(inputs, target);
     let name = target.map(|target| model_name(inputs, target)).unwrap_or_default();
+    let names = naming::key_names(inputs.providers);
+    let on_key = match (health, target) {
+        (Health::Retired, _) | (_, None) => name.clone(),
+        (_, Some(target)) => {
+            words::model_on_key(&name, names.get(&target.provider_id).and_then(|name| name.qualifier.as_ref()))
+        }
+    };
     let service = target.and_then(|target| target.provider).map_or(Service::Custom, Service::of);
     let back_at = target
         .and_then(|target| {
@@ -291,7 +350,7 @@ fn standing_of(inputs: &HealthInputs, target: Option<&Target>) -> Standing {
     Standing {
         health,
         word: words::health_word(health, &name),
-        sentence: words::health_sentence(health, service, &name, &back_at, scoped),
+        sentence: words::health_sentence(health, service, &on_key, &back_at, scoped),
         fixes: fixes(inputs, health, target, scoped),
         blocks_send: matches!(health, Health::NoKey | Health::KeyRemoved),
         learned_at,
@@ -354,6 +413,10 @@ pub fn who(inputs: &HealthInputs) -> Option<Who> {
         local: service == Some(Service::Local),
         effort,
         band,
+        key: naming::key_names(inputs.providers)
+            .remove(&target.provider_id)
+            .map(|name| name.key)
+            .unwrap_or_default(),
     })
 }
 
@@ -565,6 +628,68 @@ mod tests {
         assert_eq!((said.health, said.word.as_str()), (Health::Works, "Gemini 3.8 Flash"));
         assert!(said.fixes.is_empty());
         assert_eq!(said.sentence, "");
+    }
+
+    const WORK: &str = "google-1797400000";
+
+    fn with_work_key(mut case: Case) -> Case {
+        let mut work = google();
+        work.id = WORK.into();
+        work.name = "Work".into();
+        work.api_key = format!("AIza{}", "w".repeat(35));
+        case.providers.push(work);
+        case.facts.insert(WORK.to_string(), google_facts());
+        case
+    }
+
+    #[test]
+    fn a_dead_keys_chat_continues_on_its_own_service() {
+        let mut removed = with_work_key(Case::new(Some(("google", "gemini-3.6-flash"))));
+        removed.providers.retain(|provider| provider.id != "google");
+        let said = removed.standing();
+        assert_eq!(said.health, Health::KeyRemoved);
+        assert_eq!(said.fixes[0].action, switch(WORK, "gemini-3.6-flash"), "a removed key's chat keeps its model on the other Google key");
+
+        let rejected = with_work_key(Case::new(Some(("google", "gemini-3.6-flash"))))
+            .facts("google", |facts| facts.verdict = Some(Verdict::NotAccepted));
+        let said = rejected.standing();
+        assert_eq!(said.health, Health::KeyRejected);
+        assert_eq!(said.fixes[1].action, switch(WORK, "gemini-3.6-flash"));
+        assert_eq!(said.fixes[1].label, "Continue with Gemini 3.6 Flash on Work · free plan", "the fix names the key it continues on");
+
+        let free_work = with_work_key(Case::new(Some(("google", "gemini-4-neon"))))
+            .facts("google", |facts| facts.verdict = Some(Verdict::NotAccepted))
+            .facts(WORK, |facts| facts.plan = Plan::Free { since: NOW, source: PlanSource::Said });
+        let said = free_work.standing();
+        assert_eq!(said.fixes[1].action, switch(WORK, "gemini-3.8-flash"), "a paid-only model is not carried to a free-plan key");
+
+        let both_limited = with_work_key(Case::new(Some(("google", "gemini-3.8-flash"))))
+            .facts("google", |facts| facts.verdict = Some(Verdict::NotAccepted))
+            .facts(WORK, |facts| {
+                facts.limited_until.insert("gemini-3.8-flash".into(), NOW + 3_600);
+            });
+        let said = both_limited.standing();
+        let FixAction::Switch { provider, model } = &said.fixes[1].action else {
+            panic!("a switch: {:?}", said.fixes);
+        };
+        assert_eq!(provider, WORK);
+        assert_ne!(model, "gemini-3.8-flash", "a model the other key has hit its limit on is not offered");
+
+        let limited = with_work_key(Case::new(Some(("google", "gemini-3.8-flash")))).facts("google", |facts| {
+            facts.limited_until.insert("gemini-3.8-flash".into(), NOW + 3_600);
+        });
+        let said = limited.standing();
+        assert_eq!(said.health, Health::DailyLimit);
+        assert!(
+            said.sentence.starts_with("You've used today's free questions for Gemini 3.8 Flash on your key ending xxxx."),
+            "the sentence names the key: {}",
+            said.sentence
+        );
+        assert_eq!(
+            said.fixes[0].action,
+            switch("google", "gemini-3.6-flash"),
+            "a daily limit stays on the same free key instead of moving to another account"
+        );
     }
 
     #[test]

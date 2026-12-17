@@ -1,6 +1,7 @@
 //! Every sentence the AI setup shows: keys, verdicts, costs, plans, spending and health.
 
 use super::effort::Effort;
+use super::naming::Qualifier;
 use super::{Access, FreeScope, Health, KeyButton, Plan, PlanButton, PlanChoice, PlanLine, PlanSource, Service, SpentWords};
 use crate::ai::chat::Spent;
 use crate::ai::pricing::Rate;
@@ -97,9 +98,9 @@ pub fn spent(spent: &Spent) -> SpentWords {
     spent_on(spent, PlanChoice::Unknown)
 }
 
-/// What a conversation or a month cost on the key's current plan: on the free plan what would be
-/// billed reads as free, on a billed account it is added to the cost.
-pub fn spent_on(spent: &Spent, plan: PlanChoice) -> SpentWords {
+/// A count settled on the key's current plan: on the free plan what would be billed counts as
+/// free, on a billed account it is added to the cost; unknown leaves it as it is.
+pub fn settled(spent: &Spent, plan: PlanChoice) -> Spent {
     let mut settled = *spent;
     match plan {
         PlanChoice::Free => {
@@ -114,7 +115,12 @@ pub fn spent_on(spent: &Spent, plan: PlanChoice) -> SpentWords {
         }
         PlanChoice::Unknown => {}
     }
-    spent_words(&settled)
+    settled
+}
+
+/// What a conversation or a month cost on the key's current plan (see `settled`).
+pub fn spent_on(spent: &Spent, plan: PlanChoice) -> SpentWords {
+    spent_words(&settled(spent, plan))
 }
 
 fn spent_words(spent: &Spent) -> SpentWords {
@@ -250,13 +256,146 @@ pub fn key_button(button: &KeyButton) -> String {
     match button {
         KeyButton::CheckAgain => "Check again",
         KeyButton::SaveAnyway => "Save anyway",
-        KeyButton::Replace => "Replace",
-        KeyButton::KeepOld => "Keep the old one",
         KeyButton::ChooseService => "Choose the service",
         KeyButton::OpenChat => "Open Chat",
+        KeyButton::NameKey { .. } => "Name this key",
         KeyButton::UseForNewChats { name, .. } => return use_for_new_chats(name, None),
+        KeyButton::ReplaceInstead { old, .. } => return format!("Replace {old} instead"),
     }
     .to_string()
+}
+
+/// The armed label of Replace ... instead.
+pub fn confirm_replace(old: &str) -> String {
+    format!("Replace {old}?")
+}
+
+/// What the buttons of a key added beside another key of its service call it.
+pub fn this_key() -> String {
+    "this key".to_string()
+}
+
+/// AI Chat's button for a pasted key: "Continue this chat with this key".
+pub fn continue_this_chat(name: &str) -> String {
+    format!("Continue this chat with {name}")
+}
+
+/// Said after Continue this chat with ... was pressed.
+pub fn this_chat_uses_this_key() -> String {
+    "This chat now uses this key.".to_string()
+}
+
+/// The name field's placeholder.
+pub fn name_placeholder() -> String {
+    "Name, like Work or Personal".to_string()
+}
+
+/// Said after a key was named.
+pub fn named(name: &str) -> String {
+    format!("This key is called {name} now.")
+}
+
+/// Said after a key's name was cleared while another key of its service is configured.
+pub fn unnamed(key: &str) -> String {
+    format!("This key goes by {key} again.")
+}
+
+/// A name refused because it holds a key.
+pub fn name_looks_like_a_key() -> String {
+    "That looks like an API key. Give the key a name like Work instead.".to_string()
+}
+
+/// A name refused for its length.
+pub fn name_too_long() -> String {
+    "Keep the name to 40 characters or fewer.".to_string()
+}
+
+/// A name refused because another key of the service has it.
+pub fn name_taken(name: &str) -> String {
+    format!("You already have a key called {name}.")
+}
+
+/// A model on one of several keys of its service, inside a sentence or a button.
+pub fn model_on_key(model: &str, qualifier: Option<&Qualifier>) -> String {
+    match qualifier {
+        None => model.to_string(),
+        Some(Qualifier::Named(name)) => format!("{model} on {name}"),
+        Some(Qualifier::Tail(tail)) => format!("{model} on your key ending {tail}"),
+        Some(Qualifier::Host(host)) => format!("{model} on {host}"),
+    }
+}
+
+/// A key saved beside one other key of its service.
+pub fn beside(service: Service, mention: &str) -> String {
+    format!(
+        "{} accepted this key. It sits beside {mention}, and each chat keeps the key it started with.",
+        subject(service)
+    )
+}
+
+/// A key saved beside one other key of its service that the service no longer accepts.
+pub fn beside_refused(service: Service, mention: &str) -> String {
+    format!(
+        "{} accepted this key. {} no longer accepts {mention}; replacing it moves its chats to this key.",
+        subject(service),
+        subject(service)
+    )
+}
+
+/// A key saved beside two or more keys of its service.
+pub fn beside_many(service: Service) -> String {
+    format!(
+        "{} accepted this key. It sits beside your other {} keys, and each chat keeps the key it started with.",
+        subject(service),
+        service.short()
+    )
+}
+
+/// A key that took the place of the service's only key, which the service no longer accepts.
+pub fn refilled(service: Service, mention: &str) -> String {
+    format!(
+        "{} accepted this key. It replaces {mention}, which {} no longer accepts, and that key's chats carry on with this one.",
+        subject(service),
+        subject(service)
+    )
+}
+
+/// Said after Replace ... instead.
+pub fn replaced(old_mention: &str) -> String {
+    format!("This key takes the place of {old_mention}, and its chats carry on with it.")
+}
+
+/// Replace ... instead refused: the new key already answered.
+pub fn cant_replace_answered() -> String {
+    "This key has already answered chats, so it can't take another key's place. Remove the key you don't want instead."
+        .to_string()
+}
+
+/// Replace ... instead refused: the keys belong to different services.
+pub fn cant_replace_other_service() -> String {
+    "Only a key of the same service can take its place.".to_string()
+}
+
+/// A placement sentence after a verdict's own sentence, without its "<Service> accepted this key."
+/// opening: "Google says this account has no API credit. … It sits beside Work, …".
+pub fn after_verdict(verdict_words: &str, placement: &str, service: Service) -> String {
+    let opening = format!("{} accepted this key. ", subject(service));
+    let rest = placement.strip_prefix(&opening).unwrap_or(placement);
+    format!("{verdict_words} {rest}")
+}
+
+/// The lead of a `.env` line when the paste held two keys of one service.
+pub fn key_ending_lead(tail: &str) -> String {
+    format!("Key ending {tail}: ")
+}
+
+/// A Spending row for keys no longer configured.
+pub fn removed_keys(name: &str, count: usize) -> String {
+    if count == 1 {
+        format!("{name} (removed key)")
+    } else {
+        format!("{name} (removed keys)")
+    }
 }
 
 fn first_sunday(year: i64, month: i64) -> i64 {
@@ -404,14 +543,6 @@ pub fn accepted_now_default(service: Service, unlisted: bool, model: &str) -> St
     }
 }
 
-/// A second key for a service that already has one, in a paste of several keys.
-pub fn add_on_its_own(service: Service, old_tail: &str) -> String {
-    format!(
-        "{} accepted this key. To use it instead of your key ending {old_tail}, add it on its own.",
-        subject(service)
-    )
-}
-
 /// An OpenAI key that cannot list models (R18).
 pub fn accepted_unlisted() -> String {
     "OpenAI accepted this key, but it can't list models, so FlashRail shows the ones it knows.".to_string()
@@ -509,14 +640,6 @@ pub fn already_added() -> String {
     "This key is already added.".to_string()
 }
 
-/// Replacing a service's key after the new one was accepted (R4).
-pub fn ask_replace(service: Service, old_tail: &str) -> String {
-    format!(
-        "{} accepted this key. Replace your key ending {old_tail} with it?",
-        subject(service)
-    )
-}
-
 /// After the default changed: "New chats now use <model>."
 pub fn new_chats_now_use(model: &str) -> String {
     format!("New chats now use {model}.")
@@ -525,6 +648,11 @@ pub fn new_chats_now_use(model: &str) -> String {
 /// "key ending x7Qa".
 pub fn key_ending(tail: &str) -> String {
     format!("key ending {tail}")
+}
+
+/// A named key card's place: "Google Gemini · key ending x7Qa".
+pub fn service_and_key(service_name: &str, tail: &str) -> String {
+    format!("{service_name} · {}", key_ending(tail))
 }
 
 /// Where a key card's model runs.

@@ -159,6 +159,11 @@ fn ai_branches(source: &str) -> HashMap<String, String> {
 fn ai_mark_of(marks: &HashMap<String, String>, id: &str, ink: (u8, u8, u8), size: u32) -> String {
     let inner = marks
         .get(id)
+        .or_else(|| {
+            crate::ai::catalog::Service::of_id(id)
+                .and_then(crate::ai::catalog::Service::preset_id)
+                .and_then(|preset| marks.get(preset))
+        })
         .or_else(|| marks.get(""))
         .map(String::as_str)
         .unwrap_or("");
@@ -409,6 +414,16 @@ pub fn png_of(data_uri: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_keys_mark_is_its_services() {
+        let marks = Marks::default();
+        let ink = (10, 20, 30);
+        let google = marks.ai_mark("google", ink, 16);
+        assert_ne!(google, marks.ai_mark("no-such-service", ink, 16), "google has a mark of its own");
+        assert_eq!(marks.ai_mark("google-1797400000", ink, 16), google);
+        assert_eq!(marks.ai_mark("openai-5", ink, 16), marks.ai_mark("openai", ink, 16));
+    }
 
     #[test]
     fn every_mark_with_a_hue_has_a_drawing_and_every_hue_is_one_of_the_fourteen() {

@@ -21,7 +21,10 @@ use flashrail_core::commands::ai;
 use flashrail_core::core::Core;
 use serde_json::json;
 
-use crate::support::{answering, answering_each, core_in, data_dir, json_ok, open_chat, stand_in, DataDir, QUIET_PREFS_JSON};
+use crate::support::{
+    answering, answering_each, answering_held, core_in, data_dir, json_ok, open_chat, stand_in, DataDir,
+    QUIET_PREFS_JSON,
+};
 
 const BONJOUR: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
     data: {\"choices\":[{\"delta\":{\"content\":\"bon\"}}]}\n\n\
@@ -100,7 +103,7 @@ fn ai_settings(core: &'static Core) -> flashrail_core::preferences::Ai {
 }
 
 fn add(core: &'static Core, text: &str) -> KeyCheck {
-    block(core, ai::ai_add_key(core, text.to_string(), None, false))
+    block(core, ai::ai_add_key(core, text.to_string(), None))
 }
 
 /// A core whose preferences are the quiet ones, with `ai` as their AI section when given.
@@ -247,7 +250,7 @@ fn a_newer_paste_supersedes_the_wait() {
     core.catalogs.set_retry_offsets(vec![Duration::from_secs(5); 3]);
     let (_, served) = stand_in(core, Service::Google, vec![google_not_on_yet(), json_ok(&google_models())]);
 
-    let first = core.run(ai::ai_add_key(core, google_key('a'), None, false));
+    let first = core.run(ai::ai_add_key(core, google_key('a'), None));
     std::thread::sleep(Duration::from_millis(500));
     let second = add(core, &google_key('b'));
     let first = ran(core, first);
@@ -259,9 +262,9 @@ fn a_newer_paste_supersedes_the_wait() {
     let (_temp, core) = fresh();
     let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models()), json_ok(&google_models())]);
     let held = block(core, core.prefs.inner.lock());
-    let first = core.run(ai::ai_add_key(core, google_key('c'), None, false));
+    let first = core.run(ai::ai_add_key(core, google_key('c'), None));
     std::thread::sleep(Duration::from_millis(300));
-    let second = core.run(ai::ai_add_key(core, google_key('d'), None, false));
+    let second = core.run(ai::ai_add_key(core, google_key('d'), None));
     std::thread::sleep(Duration::from_millis(300));
     drop(held);
     let (first, second) = (ran(core, first), ran(core, second));
@@ -288,34 +291,142 @@ fn the_same_key_twice_is_already_added() {
     assert!(!again.saved);
 }
 
+fn bad_google_key() -> String {
+    reply(400, include_str!("../../../fixtures/catalog/google-bad-key.json"))
+}
+
+fn no_credit() -> String {
+    reply(402, r#"{"error":{"code":402,"message":"prepay credits used up","status":"RESOURCE_EXHAUSTED"}}"#)
+}
+
 #[test]
-fn replacing_asks_only_after_the_new_key_is_accepted() {
+fn a_second_key_of_a_service_is_kept_beside_the_first() {
     let (_temp, core) = fresh();
-    let bad = reply(400, include_str!("../../../fixtures/catalog/google-bad-key.json"));
+    let models = || json_ok(&google_models());
     let (_, served) = stand_in(
         core,
         Service::Google,
-        vec![json_ok(&google_models()), bad, json_ok(&google_models()), json_ok(&google_models())],
+        vec![models(), bad_google_key(), models(), models(), no_credit(), models(), models()],
     );
     assert!(add(core, &google_key('a')).saved);
 
     let refused = add(core, &google_key('b'));
-    assert_eq!(refused.verdict, Verdict::NotAccepted, "a refused key is not offered as a replacement");
+    assert_eq!(refused.verdict, Verdict::NotAccepted, "a refused key is not saved beside anything");
+    assert!(!refused.saved);
     assert!(refused.buttons.contains(&KeyButton::CheckAgain));
 
-    let asked = add(core, &google_key('c'));
-    assert_eq!(asked.verdict, Verdict::AskReplace);
-    assert_eq!(asked.words, "Google accepted this key. Replace your key ending aaaa with it?");
-    assert_eq!(asked.buttons, vec![KeyButton::Replace, KeyButton::KeepOld]);
-    assert!(!asked.saved);
-    assert_eq!(ai_settings(core).providers[0].api_key, google_key('a'));
+    let beside = add(core, &google_key('c'));
+    assert_eq!((beside.verdict, beside.saved), (Verdict::Accepted, true));
+    let id = beside.provider_id.clone().expect("saved");
+    assert_ne!(id, "google", "the first key was overwritten");
+    assert_eq!(Service::of_id(&id), Some(Service::Google), "{id}");
+    assert_eq!(
+        beside.words,
+        "Google accepted this key. It sits beside your key ending aaaa, and each chat keeps the key it started with."
+    );
+    assert_eq!(
+        beside.buttons,
+        vec![
+            KeyButton::NameKey { provider_id: id.clone() },
+            KeyButton::UseForNewChats {
+                provider_id: id.clone(),
+                model: "gemini-3.8-flash".into(),
+                name: "this key".into(),
+                model_name: "Gemini 3.8 Flash".into(),
+            },
+            KeyButton::ReplaceInstead { provider_id: id.clone(), old_id: "google".into(), old: "key ending aaaa".into() },
+        ]
+    );
+    assert_eq!(words::key_button(&beside.buttons[1]), "Use this key for new chats");
+    assert_eq!(words::key_button(&beside.buttons[2]), "Replace key ending aaaa instead");
+    let settings = ai_settings(core);
+    assert_eq!(settings.provider, "google", "a working default is kept");
+    assert_eq!(settings.providers.len(), 2);
+    assert_eq!(settings.providers[0].api_key, google_key('a'));
+    assert_eq!(settings.providers[1].api_key, google_key('c'));
 
-    let replaced = block(core, ai::ai_add_key(core, google_key('c'), None, true));
-    served.join().expect("served");
-    assert_eq!((replaced.verdict, replaced.saved), (Verdict::Accepted, true));
+    let third = add(core, &google_key('d'));
+    let asked = served.join().expect("served");
+    assert_eq!(asked.len(), 7);
+    assert!(asked[3].contains(&format!("Bearer {}", google_key('a'))), "the first key is checked again: {}", asked[3]);
+    assert!(asked[6].contains(&format!("Bearer {}", google_key('c'))), "{}", asked[6]);
+    assert_eq!((third.verdict, third.saved), (Verdict::NoCredit, true));
+    let third_id = third.provider_id.clone().expect("saved");
+    assert!(third_id != id && third_id != "google", "{third_id}");
+    assert_eq!(
+        third.words,
+        "Google says this account has no API credit. Add credit on Google's billing page. It sits beside your other Google keys, and each chat keeps the key it started with."
+    );
+    assert_eq!(third.buttons, vec![KeyButton::NameKey { provider_id: third_id }]);
+}
+
+#[test]
+fn the_only_key_refused_now_is_refilled() {
+    let (_temp, core) = fresh();
+    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models()), json_ok(&google_models()), bad_google_key()]);
+    assert!(add(core, &google_key('a')).saved);
+
+    let refilled = add(core, &google_key('b'));
+    let asked = served.join().expect("served");
+    assert_eq!(asked.len(), 3, "the held key was not checked again");
+    assert!(asked[2].contains(&format!("Bearer {}", google_key('a'))), "{}", asked[2]);
+    assert_eq!((refilled.verdict, refilled.saved), (Verdict::Accepted, true));
+    assert_eq!(refilled.provider_id.as_deref(), Some("google"));
+    assert_eq!(
+        refilled.words,
+        "Google accepted this key. It replaces your key ending aaaa, which Google no longer accepts, and that key's chats carry on with this one."
+    );
+    assert_eq!(refilled.buttons, vec![KeyButton::OpenChat]);
     let settings = ai_settings(core);
     assert_eq!(settings.providers.len(), 1);
-    assert_eq!(settings.providers[0].api_key, google_key('c'));
+    assert_eq!((settings.provider.as_str(), settings.providers[0].api_key.as_str()), ("google", google_key('b').as_str()));
+    let facts = core.keys.get("google").expect("facts");
+    assert_eq!((facts.fingerprint, facts.verdict), (fingerprint(&google_key('b')), Some(Verdict::Accepted)));
+}
+
+#[test]
+fn a_named_key_is_never_refilled() {
+    let (_temp, core) = fresh();
+    let models = || json_ok(&google_models());
+    let (_, served) = stand_in(core, Service::Google, vec![models(), models(), bad_google_key()]);
+    assert!(add(core, &google_key('a')).saved);
+    assert_eq!(block(core, ai::ai_rename_key(core, "google".into(), "Personal".into())), Ok("This key is called Personal now.".to_string()));
+
+    let beside = add(core, &google_key('b'));
+    served.join().expect("served");
+    let id = beside.provider_id.clone().expect("saved");
+    assert_ne!(id, "google", "a named key was refilled");
+    assert_eq!(
+        beside.words,
+        "Google accepted this key. Google no longer accepts Personal; replacing it moves its chats to this key. New chats now use Gemini 3.8 Flash on your key ending bbbb."
+    );
+    assert_eq!(
+        beside.buttons,
+        vec![
+            KeyButton::NameKey { provider_id: id.clone() },
+            KeyButton::ReplaceInstead { provider_id: id.clone(), old_id: "google".into(), old: "Personal".into() },
+        ]
+    );
+    assert_eq!(ai_settings(core).provider, id, "a working key takes over from a refused default");
+
+    let (_temp, core) = fresh();
+    let (_, served) = stand_in(core, Service::Google, vec![models(), models(), models(), models(), bad_google_key(), models()]);
+    assert!(add(core, &google_key('a')).saved);
+    let second = add(core, &google_key('b')).provider_id.expect("saved");
+    let third = add(core, &google_key('c'));
+    served.join().expect("served");
+    let third_id = third.provider_id.clone().expect("saved");
+    assert_eq!(ai_settings(core).providers.len(), 3, "one refused key among two is never refilled");
+    assert!(third_id != "google" && third_id != second);
+    assert!(
+        third.words.starts_with("Google accepted this key. Google no longer accepts your key ending aaaa; replacing it moves its chats to this key."),
+        "{}",
+        third.words
+    );
+    assert_eq!(
+        third.buttons.last(),
+        Some(&KeyButton::ReplaceInstead { provider_id: third_id, old_id: "google".into(), old: "key ending aaaa".into() })
+    );
 }
 
 #[test]
@@ -368,7 +479,10 @@ fn an_anthropic_key_becomes_the_default_like_any_other() {
     assert!(add(core, &anthropic_key('a')).saved);
     served.join().expect("served");
     assert_eq!(ai_settings(core).provider, "google", "a second key does not take over new chats");
-    assert_eq!(block(core, ai::ai_set_default(core, "anthropic".into(), "claude-haiku-5-5".into())), Ok(()));
+    assert_eq!(
+        block(core, ai::ai_set_default(core, "anthropic".into(), "claude-haiku-5-5".into())),
+        Ok("New chats now use Claude Haiku 5.5.".to_string())
+    );
     assert_eq!(ai_settings(core).provider, "anthropic");
 }
 
@@ -600,13 +714,16 @@ fn a_paid_answer_beats_free_evidence() {
 #[test]
 fn facts_for_a_replaced_key_are_dropped() {
     let (_temp, core) = fresh();
-    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models()), json_ok(&google_models())]);
+    let bad = reply(400, include_str!("../../../fixtures/catalog/google-bad-key.json"));
+    let (_, served) =
+        stand_in(core, Service::Google, vec![json_ok(&google_models()), json_ok(&google_models()), bad]);
     assert!(add(core, &google_key('a')).saved);
     block(core, ai::ai_set_plan(core, "google".into(), PlanChoice::Free));
     assert!(matches!(core.keys.get("google").expect("facts").plan, Plan::Free { source: PlanSource::Said, .. }));
 
-    let replaced = block(core, ai::ai_add_key(core, google_key('b'), None, true));
+    let replaced = add(core, &google_key('b'));
     served.join().expect("served");
+    assert_eq!(replaced.provider_id.as_deref(), Some("google"), "the refused only key was refilled in place");
     assert!(replaced.saved);
     let facts = core.keys.get("google").expect("facts");
     assert_eq!(facts.fingerprint, fingerprint(&google_key('b')));
@@ -661,7 +778,7 @@ fn a_cancelled_wait_returns_at_once() {
     core.catalogs.set_retry_offsets(vec![Duration::from_secs(10); 3]);
     let (_, served) = stand_in(core, Service::Google, vec![google_not_on_yet()]);
 
-    let waiting = core.run(ai::ai_add_key(core, google_key('x'), None, false));
+    let waiting = core.run(ai::ai_add_key(core, google_key('x'), None));
     until_served(&served);
     let cancelled = Instant::now();
     ai::ai_cancel_key_check(core);
@@ -678,7 +795,7 @@ fn not_a_key_cancels_a_wait() {
     core.catalogs.set_retry_offsets(vec![Duration::from_secs(10); 3]);
     let (_, served) = stand_in(core, Service::Google, vec![google_not_on_yet()]);
 
-    let waiting = core.run(ai::ai_add_key(core, google_key('y'), None, false));
+    let waiting = core.run(ai::ai_add_key(core, google_key('y'), None));
     until_served(&served);
     let started = Instant::now();
     let not_a_key = add(core, "hello there");
@@ -835,7 +952,7 @@ fn spending_names_a_custom_service_by_its_name() {
     assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     served.join().expect("served");
 
-    let spending = ai::ai_spending(core);
+    let spending = block(core, ai::ai_spending(core));
     let named: Vec<(&str, &str)> =
         spending.by_service.iter().map(|spend| (spend.provider_id.as_str(), spend.name.as_str())).collect();
     assert_eq!(named, vec![("custom-1", "Home server")]);
@@ -960,7 +1077,7 @@ fn a_working_default_is_kept_and_offered() {
     assert_eq!(ai_settings(core).provider, "google", "a working default is kept");
     assert_eq!(check.buttons.len(), 2, "{:?}", check.buttons);
     assert_eq!(check.buttons[0], KeyButton::OpenChat);
-    let KeyButton::UseForNewChats { provider_id, model, name } = &check.buttons[1] else {
+    let KeyButton::UseForNewChats { provider_id, model, name, .. } = &check.buttons[1] else {
         panic!("not offered for new chats: {:?}", check.buttons);
     };
     assert_eq!((provider_id.as_str(), model.as_str()), ("openai", "gpt-6-luna"));
@@ -983,7 +1100,11 @@ fn a_working_default_is_kept_and_offered() {
 #[test]
 fn an_env_paste_adds_each_key() {
     let (_temp, core) = fresh();
-    let (_, google) = stand_in(core, Service::Google, vec![json_ok(&google_models()), json_ok(&google_models())]);
+    let (_, google) = stand_in(
+        core,
+        Service::Google,
+        vec![json_ok(&google_models()), json_ok(&google_models()), json_ok(&google_models())],
+    );
     let (_, openai) = stand_in(core, Service::OpenAi, vec![json_ok(r#"{"data":[{"id":"gpt-6-luna","created":2}]}"#)]);
     let paste = format!(
         "GEMINI_API_KEY={}\nOPENAI_API_KEY=\"{}\"\nGOOGLE_API_KEY={}\n",
@@ -993,25 +1114,40 @@ fn an_env_paste_adds_each_key() {
     );
 
     let checks = block(core, ai::ai_add_keys(core, paste));
-    google.join().expect("served");
+    let asked = google.join().expect("served");
     openai.join().expect("served");
+    assert_eq!(asked.len(), 3, "both keys listed and the first re-checked");
+    assert!(asked[2].contains(&format!("Bearer {}", google_key('e'))), "{}", asked[2]);
     let said: Vec<(Option<Service>, Verdict, bool)> = checks.iter().map(|check| (check.service, check.verdict, check.saved)).collect();
     assert_eq!(
         said,
         vec![
             (Some(Service::Google), Verdict::Accepted, true),
             (Some(Service::OpenAi), Verdict::Accepted, true),
-            (Some(Service::Google), Verdict::AskReplace, false),
+            (Some(Service::Google), Verdict::Accepted, true),
         ]
     );
-    assert_eq!(checks[2].words, "Google accepted this key. To use it instead of your key ending eeee, add it on its own.");
-    assert!(checks[2].buttons.is_empty(), "{:?}", checks[2].buttons);
+    assert_eq!(checks[0].words, "Key ending eeee: Google accepted this key. New chats use Gemini 3.8 Flash.");
+    assert!(checks[1].words.starts_with("OpenAI accepted this key."), "{}", checks[1].words);
+    assert_eq!(
+        checks[2].words,
+        "Key ending ffff: Google accepted this key. It sits beside your key ending eeee, and each chat keeps the key it started with."
+    );
+    let beside = checks[2].provider_id.clone().expect("saved");
+    assert!(matches!(checks[2].buttons.first(), Some(KeyButton::NameKey { provider_id }) if *provider_id == beside), "{:?}", checks[2].buttons);
+    assert!(checks[2].buttons.contains(&KeyButton::ReplaceInstead {
+        provider_id: beside.clone(),
+        old_id: "google".into(),
+        old: "key ending eeee".into(),
+    }));
     assert!(!format!("{checks:?}").contains(&google_key('f')));
 
     let settings = ai_settings(core);
-    assert_eq!(settings.providers.len(), 2);
+    assert_eq!(settings.providers.len(), 3);
     let google = settings.providers.iter().find(|provider| provider.id == "google").expect("google");
     assert_eq!(google.api_key, google_key('e'));
+    let second = settings.providers.iter().find(|provider| provider.id == beside).expect("the second Google key");
+    assert_eq!(second.api_key, google_key('f'));
 }
 
 #[test]
@@ -1021,7 +1157,7 @@ fn a_plan_answer_settles_the_maybe_words() {
     let today = flashrail_core::ai::ledger::day_key(flashrail_core::dates::today());
     core.ledger.record("google", "gemini-3.8-flash", &maybe, NOW, &today);
     let words_of = |core: &'static Core| {
-        let spending = ai::ai_spending(core);
+        let spending = block(core, ai::ai_spending(core));
         (spending.this_month.short, spending.this_month.long, spending.by_service[0].this_month.long.clone(), spending.rail_foot)
     };
 
@@ -1080,4 +1216,365 @@ fn a_daily_limit_is_learned_from_the_message_alone() {
     ));
     assert!(facts.limited_until.is_empty(), "a per-minute limit is not a daily one: {:?}", facts.limited_until);
     assert!(facts.daily.is_empty());
+}
+
+const WORK: &str = "google-1797400000";
+
+/// A data folder holding two Google keys answering at `port`: "google" (key a, the default) and
+/// `WORK` (key w) named `work_name`.
+fn two_google_keys(port: u16, work_name: &str) -> (DataDir, &'static Core) {
+    let address = format!("http://127.0.0.1:{port}/v1");
+    quiet_core(Some(json!({
+        "provider": "google",
+        "providers": [
+            { "id": "google", "name": "Google Gemini", "wire": "openAi", "baseUrl": address, "apiKey": google_key('a'), "model": "gemini-3.8-flash" },
+            { "id": WORK, "name": work_name, "wire": "openAi", "baseUrl": address, "apiKey": google_key('w'), "model": "gemini-3.8-flash" },
+        ]
+    })))
+}
+
+/// Gives `id` the facts of an accepted key that lists Gemini 3.8 Flash and 3.6 Flash.
+fn listed_google(core: &'static Core, id: &str, key: &str) {
+    let listed = |id: &str, name: &str| ListedModel { id: id.into(), name: name.into(), chat: true, ..ListedModel::default() };
+    let listing = Listing {
+        at: seconds_now(),
+        models: vec![listed("gemini-3.8-flash", "Gemini 3.8 Flash"), listed("gemini-3.6-flash", "Gemini 3.6 Flash")],
+        ..Listing::default()
+    };
+    core.keys.reset(id, &fingerprint(key), &key[key.len() - 4..], Verdict::Accepted, Some(listing), NOW);
+}
+
+fn seconds_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64)
+}
+
+fn spent_once() -> Finished {
+    Finished { cost: Some(0.002), billed: Billed::Maybe, ..Finished::default() }
+}
+
+fn record(core: &'static Core, id: &str) {
+    let today = flashrail_core::ai::ledger::day_key(flashrail_core::dates::today());
+    core.ledger.record(id, "gemini-3.8-flash", &spent_once(), NOW, &today);
+}
+
+#[test]
+fn a_removed_keys_id_is_not_handed_on() {
+    let (port, served) = answering(1, BONJOUR.to_string());
+    let (_temp, core) = two_answerers(port, 1, "gemini-3.8-flash");
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
+    served.join().expect("served");
+    block(core, ai::ai_remove_key(core, "google".into())).expect("removed");
+
+    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models())]);
+    let check = add(core, &google_key('n'));
+    served.join().expect("served");
+    let id = check.provider_id.expect("saved");
+    assert_ne!(id, "google", "a new key inherited a removed key's chats");
+    let who = block(core, ai::ai_conversations(core))[0].who.clone().expect("who");
+    assert_eq!(who.standing.health, Health::KeyRemoved);
+
+    let (_temp, core) = fresh();
+    record(core, "google");
+    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models())]);
+    let check = add(core, &google_key('m'));
+    served.join().expect("served");
+    assert!(check.saved);
+    assert_ne!(check.provider_id.as_deref(), Some("google"), "a new key inherited a removed key's spending");
+}
+
+#[test]
+fn each_chat_keeps_the_key_it_started_with() {
+    let (port, served) = answering(3, BONJOUR.to_string());
+    let (_temp, core) = two_google_keys(port, "Work");
+    listed_google(core, "google", &google_key('a'));
+    listed_google(core, WORK, &google_key('w'));
+
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "one".into(), None)), Ok("bonjour".to_string()));
+    let first = open_id(core);
+    block(core, ai::ai_set_default(core, WORK.into(), "gemini-3.8-flash".into())).expect("set");
+    ai::ai_new(core);
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "two".into(), None)), Ok("bonjour".to_string()));
+    let second = open_id(core);
+    ai::ai_resume(core, first.clone()).expect("resumed");
+    assert_eq!(block(core, ai::ai_follow_up(core, "three".into(), None)), Ok("bonjour".to_string()));
+
+    let asked = served.join().expect("served");
+    assert!(asked[0].contains(&format!("Bearer {}", google_key('a'))), "{}", asked[0]);
+    assert!(asked[1].contains(&format!("Bearer {}", google_key('w'))), "{}", asked[1]);
+    assert!(asked[2].contains(&format!("Bearer {}", google_key('a'))), "a chat's follow-up went out on another key: {}", asked[2]);
+
+    let summaries = block(core, ai::ai_conversations(core));
+    let key_of = |id: &str| summaries.iter().find(|summary| summary.id == id).and_then(|summary| summary.who.clone()).map(|who| who.key);
+    assert_eq!(key_of(&first).as_deref(), Some("key ending aaaa"));
+    assert_eq!(key_of(&second).as_deref(), Some("Work"));
+}
+
+#[test]
+fn keys_are_named_and_told_apart() {
+    let (_temp, core) = two_google_keys(1, "Google Gemini");
+    let name_of = |id: &str| ai_settings(core).providers.into_iter().find(|provider| provider.id == id).map(|provider| provider.name);
+
+    assert_eq!(block(core, ai::ai_rename_key(core, WORK.into(), "  Work  ".into())), Ok("This key is called Work now.".to_string()));
+    assert_eq!(name_of(WORK).as_deref(), Some("Work"));
+
+    let looks_like_a_key = block(core, ai::ai_rename_key(core, "google".into(), openai_key('k')));
+    assert_eq!(looks_like_a_key, Err("That looks like an API key. Give the key a name like Work instead.".to_string()));
+    assert_eq!(name_of("google").as_deref(), Some("Google Gemini"), "a key was saved as a name");
+    assert_eq!(
+        block(core, ai::ai_rename_key(core, "google".into(), "x".repeat(41))),
+        Err("Keep the name to 40 characters or fewer.".to_string())
+    );
+    let long = "é".repeat(40);
+    assert_eq!(block(core, ai::ai_rename_key(core, "google".into(), long.clone())), Ok(format!("This key is called {long} now.")));
+    assert_eq!(
+        block(core, ai::ai_rename_key(core, "google".into(), "work".into())),
+        Err("You already have a key called work.".to_string())
+    );
+
+    let cards = block(core, ai::ai_keys(core));
+    let card = |id: &str| cards.iter().find(|card| card.provider_id == id).expect("a card").clone();
+    let work = card(WORK);
+    assert_eq!(
+        (work.name.as_str(), work.label.as_str(), work.place.as_str(), work.nameable),
+        ("Work", "Work", "Google Gemini · key ending wwww", true)
+    );
+    assert_eq!(card("google").label, long);
+
+    assert_eq!(block(core, ai::ai_rename_key(core, WORK.into(), String::new())), Ok("This key goes by key ending wwww again.".to_string()));
+    let cards = block(core, ai::ai_keys(core));
+    let work = cards.iter().find(|card| card.provider_id == WORK).expect("a card");
+    assert_eq!(
+        (work.name.as_str(), work.label.as_str(), work.place.as_str(), work.nameable),
+        ("Google Gemini", "", "key ending wwww", true)
+    );
+}
+
+#[test]
+fn replace_instead_takes_the_old_keys_place() {
+    let (temp, core) = fresh();
+    let models = || json_ok(&google_models());
+    let failing = reply(500, r#"{"error":{"code":500,"message":"busy"}}"#);
+    let (_, served) = stand_in(core, Service::Google, vec![models(), models(), models(), failing]);
+    assert!(add(core, &google_key('a')).saved);
+    block(core, ai::ai_set_default(core, "google".into(), "gemini-3.6-flash".into())).expect("set");
+    let new_id = add(core, &google_key('b')).provider_id.expect("saved");
+    block(core, ai::ai_set_default(core, new_id.clone(), "gemini-3.8-flash".into())).expect("set");
+    assert!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)).is_err());
+    served.join().expect("served");
+    let chat = open_id(core);
+    assert_eq!(core.chat.answerer_of(&chat).map(|answerer| answerer.provider), Some(new_id.clone()));
+
+    let said = block(core, ai::ai_replace_key(core, new_id.clone(), "google".into()));
+    assert_eq!(said, Ok("This key takes the place of your key ending aaaa, and its chats carry on with it.".to_string()));
+    let settings = ai_settings(core);
+    assert_eq!(settings.providers.len(), 1);
+    let old = &settings.providers[0];
+    assert_eq!(
+        (old.id.as_str(), old.api_key.as_str(), old.model.as_str()),
+        ("google", google_key('b').as_str(), "gemini-3.8-flash"),
+        "the new key's model came with it, since it answered new chats"
+    );
+    assert_eq!(settings.provider, "google", "new chats moved with the key");
+    assert_eq!(
+        core.chat.answerer_of(&chat).map(|answerer| answerer.provider).as_deref(),
+        Some("google"),
+        "an unanswered chat follows its key"
+    );
+    let facts = core.keys.get("google").expect("facts");
+    assert_eq!(facts.fingerprint, fingerprint(&google_key('b')), "the old id kept the facts of a key it no longer holds");
+    assert!(core.keys.get(&new_id).is_none());
+    let learned = std::fs::read_to_string(temp.path().join("ai-keys.json")).expect("facts saved");
+    assert!(!learned.contains(&new_id), "{learned}");
+
+    let (_temp, core) = fresh();
+    let (_, served) = stand_in(core, Service::Google, vec![models(), models(), models(), models(), models()]);
+    assert!(add(core, &google_key('a')).saved);
+    block(core, ai::ai_set_default(core, "google".into(), "gemini-3.6-flash".into())).expect("set");
+    let kept = add(core, &google_key('b')).provider_id.expect("saved");
+    block(core, ai::ai_replace_key(core, kept, "google".into())).expect("replaced");
+    assert_eq!(ai_settings(core).providers[0].model, "gemini-3.6-flash", "the old key's model stays while the new key offers it");
+
+    block(core, ai::ai_set_model_id(core, "google".into(), "gemini-0-gone".into())).expect("set");
+    let gone = add(core, &google_key('c')).provider_id.expect("saved");
+    block(core, ai::ai_replace_key(core, gone, "google".into())).expect("replaced");
+    served.join().expect("served");
+    assert_eq!(ai_settings(core).providers[0].model, "gemini-3.8-flash", "a model the new key can't ask is not kept");
+}
+
+#[test]
+fn replace_instead_is_refused_once_the_key_has_answered() {
+    let (port, served) = answering(1, BONJOUR.to_string());
+    let (_temp, core) = two_google_keys(port, "Work");
+    listed_google(core, "google", &google_key('a'));
+    listed_google(core, WORK, &google_key('w'));
+    block(core, ai::ai_set_default(core, WORK.into(), "gemini-3.8-flash".into())).expect("set");
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
+    served.join().expect("served");
+    let chat = open_id(core);
+    let answered = Err(words::cant_replace_answered());
+
+    core.ledger.forget(WORK);
+    assert_eq!(block(core, ai::ai_replace_key(core, WORK.into(), "google".into())), answered, "a key with answered chats");
+
+    block(core, ai::ai_forget(core, chat));
+    record(core, WORK);
+    assert_eq!(block(core, ai::ai_replace_key(core, WORK.into(), "google".into())), answered, "a key with spending of its own");
+
+    core.ledger.forget(WORK);
+    assert!(block(core, ai::ai_replace_key(core, WORK.into(), "google".into())).is_ok());
+
+    let (_temp, core) = quiet_core(Some(json!({
+        "provider": "google",
+        "providers": [
+            { "id": "google", "name": "Google Gemini", "wire": "openAi", "baseUrl": "http://127.0.0.1:1/v1", "apiKey": google_key('a'), "model": "gemini-3.8-flash" },
+            { "id": "openai", "name": "OpenAI", "wire": "openAi", "baseUrl": "http://127.0.0.1:1/v1", "apiKey": openai_key('o'), "model": "gpt-6-luna" },
+        ]
+    })));
+    assert_eq!(
+        block(core, ai::ai_replace_key(core, "openai".into(), "google".into())),
+        Err("Only a key of the same service can take its place.".to_string())
+    );
+    assert_eq!(ai_settings(core).providers.len(), 2);
+}
+
+#[test]
+fn spending_splits_by_key_on_each_keys_plan() {
+    let (_temp, core) = two_google_keys(1, "Work");
+    block(core, ai::ai_set_plan(core, "google".into(), PlanChoice::Free));
+    block(core, ai::ai_set_plan(core, WORK.into(), PlanChoice::Billed));
+    for id in ["google", WORK, "google-1797300000", "google-1797200000"] {
+        record(core, id);
+    }
+
+    let spending = block(core, ai::ai_spending(core));
+    let row = |name: &str| spending.by_service.iter().find(|row| row.name == name).unwrap_or_else(|| panic!("no {name} row: {:?}", spending.by_service));
+    let personal = row("Google Gemini (key ending aaaa)");
+    assert_eq!((personal.provider_id.as_str(), personal.this_month.long.as_str()), ("google", "Free so far on Google's free plan"));
+    let work = row("Work (Google Gemini)");
+    assert_eq!((work.provider_id.as_str(), work.this_month.long.as_str()), (WORK, "Under 1¢ so far"), "a billed key is priced on its own plan");
+    let removed = row("Google Gemini (removed keys)");
+    assert_eq!(removed.answers_this_month, 2);
+    let mut ids = vec![removed.provider_id.clone()];
+    ids.extend(removed.also.iter().cloned());
+    ids.sort();
+    assert_eq!(ids, vec!["google-1797200000".to_string(), "google-1797300000".to_string()]);
+    assert_eq!(spending.by_service.len(), 3);
+}
+
+#[test]
+fn the_picker_names_each_key() {
+    let (port, served) = answering(1, BONJOUR.to_string());
+    let (_temp, core) = two_google_keys(port, "Work");
+    listed_google(core, "google", &google_key('a'));
+    listed_google(core, WORK, &google_key('w'));
+    block(core, ai::ai_set_default(core, WORK.into(), "gemini-3.8-flash".into())).expect("set");
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
+    served.join().expect("served");
+
+    let choices = block(core, ai::ai_choices(core, None));
+    let groups: Vec<(&str, &str, &str, &str)> = choices
+        .groups
+        .iter()
+        .map(|group| (group.provider_id.as_str(), group.name.as_str(), group.label.as_str(), group.key.as_str()))
+        .collect();
+    assert_eq!(groups, vec![("google", "Google Gemini", "", "key ending aaaa"), (WORK, "Work", "Work", "Work")]);
+    assert_eq!(choices.recent.len(), 1);
+    assert_eq!((choices.recent[0].provider_id.as_str(), choices.recent[0].key.as_str()), (WORK, "Work"));
+}
+
+#[test]
+fn two_keys_keep_the_provider_shape() {
+    let (temp, core) = fresh();
+    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models()), json_ok(&google_models()), json_ok(&google_models())]);
+    assert!(add(core, &google_key('a')).saved);
+    assert!(add(core, &google_key('b')).saved);
+    served.join().expect("served");
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(temp.path().join("preferences.json")).expect("saved")).expect("json");
+    let providers = saved["ai"]["providers"].as_array().expect("providers");
+    assert_eq!(providers.len(), 2);
+    for provider in providers {
+        let mut fields: Vec<&str> = provider.as_object().expect("an object").keys().map(String::as_str).collect();
+        fields.sort_unstable();
+        assert_eq!(fields, vec!["apiKey", "baseUrl", "id", "model", "name", "wire"], "{provider}");
+        assert!(provider["apiKey"].as_str().is_some_and(|key| key.starts_with("dpapi:v1:")), "a key is not sealed: {provider}");
+    }
+}
+
+#[test]
+fn save_anyway_puts_a_second_key_beside() {
+    let (_temp, core) = fresh();
+    let (_, served) = stand_in(core, Service::Google, vec![json_ok(&google_models())]);
+    assert!(add(core, &google_key('a')).saved);
+    served.join().expect("served");
+
+    let saved = block(core, ai::ai_add_key_unchecked(core, google_key('u'), Some(Service::Google)));
+    assert_eq!((saved.verdict, saved.saved), (Verdict::NotCheckedYet, true));
+    assert_ne!(saved.provider_id.as_deref(), Some("google"));
+    let settings = ai_settings(core);
+    assert_eq!(settings.providers.len(), 2);
+    assert_eq!(settings.providers[0].api_key, google_key('a'), "the first key was overwritten");
+    assert_eq!(settings.provider, "google");
+}
+
+#[test]
+fn set_default_says_which_key() {
+    let (_temp, core) = two_google_keys(1, "Work");
+    listed_google(core, "google", &google_key('a'));
+    listed_google(core, WORK, &google_key('w'));
+    assert_eq!(
+        block(core, ai::ai_set_default(core, WORK.into(), "gemini-3.6-flash".into())),
+        Ok("New chats now use Gemini 3.6 Flash on Work.".to_string())
+    );
+    assert_eq!(
+        block(core, ai::ai_set_default(core, "google".into(), "gemini-3.8-flash".into())),
+        Ok("New chats now use Gemini 3.8 Flash on your key ending aaaa.".to_string())
+    );
+}
+
+#[test]
+fn a_sibling_removed_during_the_check_is_left_alone() {
+    let (port, served, arrived, release) = answering_held(vec![json_ok(&google_models()), json_ok(&google_models())], 1);
+    let old = "google-1797300000";
+    let (_temp, core) = quiet_core(Some(json!({
+        "provider": old,
+        "providers": [{ "id": old, "name": "Google Gemini", "wire": "openAi", "baseUrl": format!("http://127.0.0.1:{port}/v1"), "apiKey": google_key('a'), "model": "gemini-3.8-flash" }]
+    })));
+    core.catalogs.set_base_url(Service::Google, &format!("http://127.0.0.1:{port}/v1"));
+
+    let adding = core.run(ai::ai_add_key(core, google_key('b'), None));
+    arrived.recv_timeout(Duration::from_secs(20)).expect("the first key is checked again");
+    block(core, ai::ai_remove_key(core, old.into())).expect("removed");
+    release.send(()).expect("released");
+    let check = ran(core, adding);
+    served.join().expect("served");
+    assert!(check.saved);
+    assert!(core.keys.get(old).is_none(), "the re-check wrote facts for a key removed meanwhile");
+    assert_eq!(ai_settings(core).providers.len(), 1);
+}
+
+#[test]
+fn a_custom_name_that_is_a_key_is_refused() {
+    let (temp, core) = fresh();
+    let key = openai_key('n');
+    let check = block(core, ai::ai_add_custom(core, key.clone(), "http://127.0.0.1:1/v1".into(), None));
+    assert_eq!(check.verdict, Verdict::NotAKey);
+    assert_eq!(check.words, "That looks like an API key. Give the key a name like Work instead.");
+    assert!(ai_settings(core).providers.is_empty());
+    let preferences = std::fs::read_to_string(temp.path().join("preferences.json")).unwrap_or_default();
+    assert!(!preferences.contains(&key), "a key typed as a name was saved");
+
+    let now = seconds_now();
+    let named: Vec<String> = (now..now + 5).map(|n| format!("custom-{n}")).collect();
+    for id in &named {
+        record(core, id);
+    }
+    let (port, served) = answering_each(vec![json_ok(r#"{"data":[{"id":"a-model"}]}"#)]);
+    let check = block(core, ai::ai_add_custom(core, "Home server".into(), format!("http://127.0.0.1:{port}/v1"), None));
+    served.join().expect("served");
+    let id = check.provider_id.expect("saved");
+    assert!(!named.contains(&id), "{id} was handed a spending account's id");
 }

@@ -482,6 +482,6 @@ fn quick_ai_answers_with_an_anthropic_default() {
     let ready = block(core, ai::ai_ready(core)).expect("ready");
     assert_eq!(ready.kind, "key", "a keyed service reached through a local address still reads as a key");
     assert!(ready.price.is_some());
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("Hello!".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("Hello!".to_string()));
     assert!(served.join().expect("served")[0].starts_with("POST /v1/messages "));
 }

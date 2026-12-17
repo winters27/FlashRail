@@ -157,12 +157,7 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn ai_models(&self, provider: Provider) -> Answer<Result<Vec<AiModel>, String>>;
     fn ai_usage(&self) -> Answer<Vec<Usage>>;
     fn ai_usage_reset(&self, provider: String) -> Answer<Vec<Usage>>;
-    fn ai_add_key(
-        &self,
-        text: String,
-        service: Option<Service>,
-        replace: bool,
-    ) -> Answer<KeyCheck>;
+    fn ai_add_key(&self, text: String, service: Option<Service>) -> Answer<KeyCheck>;
     fn ai_add_keys(&self, text: String) -> Answer<Vec<KeyCheck>>;
     fn ai_add_key_unchecked(&self, text: String, service: Option<Service>) -> Answer<KeyCheck>;
     fn ai_add_custom(&self, name: String, address: String, key: Option<String>)
@@ -170,7 +165,11 @@ pub trait SettingsBrain: Send + Sync + 'static {
     fn ai_add_local(&self, service: Service) -> Answer<KeyCheck>;
     fn ai_cancel_key_check(&self);
     fn ai_remove_key(&self, id: String) -> Answer<Result<String, String>>;
-    fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>>;
+    /// Names a key, or with an empty name gives it back its service's name; answers what to say.
+    fn ai_rename_key(&self, id: String, name: String) -> Answer<Result<String, String>>;
+    /// Moves the key just added (`new_id`) into `old_id`'s place; answers what to say.
+    fn ai_replace_key(&self, new_id: String, old_id: String) -> Answer<Result<String, String>>;
+    fn ai_set_default(&self, id: String, model: String) -> Answer<Result<String, String>>;
     fn ai_set_effort(
         &self,
         conversation: Option<String>,
@@ -637,16 +636,9 @@ impl SettingsBrain for CoreSettingsBrain {
         Box::pin(async move { work.await.unwrap_or_default() })
     }
 
-    fn ai_add_key(
-        &self,
-        text: String,
-        service: Option<Service>,
-        replace: bool,
-    ) -> Answer<KeyCheck> {
+    fn ai_add_key(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
         let core = self.0;
-        let work = core.run(flashrail_core::commands::ai::ai_add_key(
-            core, text, service, replace,
-        ));
+        let work = core.run(flashrail_core::commands::ai::ai_add_key(core, text, service));
         Box::pin(async move { work.await.ok().flatten().unwrap_or_else(stopped_check) })
     }
 
@@ -698,7 +690,19 @@ impl SettingsBrain for CoreSettingsBrain {
         Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
     }
 
-    fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>> {
+    fn ai_rename_key(&self, id: String, name: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_rename_key(core, id, name));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn ai_replace_key(&self, new_id: String, old_id: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_replace_key(core, new_id, old_id));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
+    }
+
+    fn ai_set_default(&self, id: String, model: String) -> Answer<Result<String, String>> {
         let core = self.0;
         let work = core.run(flashrail_core::commands::ai::ai_set_default(core, id, model));
         Box::pin(async move { work.await.ok().flatten().unwrap_or(Err(STOPPING.into())) })
@@ -763,8 +767,9 @@ impl SettingsBrain for CoreSettingsBrain {
     }
 
     fn ai_spending(&self) -> Answer<Spending> {
-        let work = self.blocking(flashrail_core::commands::ai::ai_spending);
-        Box::pin(async move { work.await.unwrap_or_default() })
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_spending(core));
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
     }
 
     fn ai_surface_opened(&self, surface: AiSurface) {
@@ -1353,6 +1358,8 @@ fn stopped_card(provider_id: String) -> KeyCard {
         notice: None,
         offers: Vec::new(),
         effort: None,
+        label: String::new(),
+        nameable: false,
     }
 }
 
@@ -1429,13 +1436,15 @@ pub enum SettingsCall {
     InstallLocalDictation(String),
     StopLocalDictationInstall,
     OpenLauncher(Option<String>),
-    AiAddKey(String, Option<Service>, bool),
+    AiAddKey(String, Option<Service>),
     AiAddKeys(String),
     AiAddKeyUnchecked(String, Option<Service>),
     AiAddCustom(String, String, Option<String>),
     AiAddLocal(Service),
     AiCancelKeyCheck,
     AiRemoveKey(String),
+    AiRenameKey(String, String),
+    AiReplaceKey(String, String),
     AiSetDefault(String, String),
     AiSetEffort(Option<String>, Option<Effort>),
     AiSetInstructions(String),
@@ -1516,6 +1525,12 @@ pub struct FakeSettingsState {
     pub ai_check_gate: Option<async_channel::Receiver<KeyCheck>>,
     /// What `ai_remove_key` answers.
     pub ai_removed: String,
+    /// What `ai_rename_key` answers; unset answers `Ok(words::named(name))`.
+    pub ai_rename: Option<Result<String, String>>,
+    /// What `ai_replace_key` answers; unset answers `Ok("")`.
+    pub ai_replace: Option<Result<String, String>>,
+    /// What `ai_set_default` answers; unset answers `Ok(words::new_chats_now_use(model))`.
+    pub ai_default: Option<Result<String, String>>,
     pub calls: Vec<SettingsCall>,
 }
 
@@ -1584,6 +1599,9 @@ impl Default for FakeSettingsState {
             ai_checks: std::collections::VecDeque::new(),
             ai_check_gate: None,
             ai_removed: String::new(),
+            ai_rename: None,
+            ai_replace: None,
+            ai_default: None,
             calls: Vec::new(),
         }
     }
@@ -2047,13 +2065,8 @@ impl SettingsBrain for FakeSettingsBrain {
         Box::pin(std::future::ready(Vec::new()))
     }
 
-    fn ai_add_key(
-        &self,
-        text: String,
-        service: Option<Service>,
-        replace: bool,
-    ) -> Answer<KeyCheck> {
-        self.with_state(|s| s.calls.push(SettingsCall::AiAddKey(text, service, replace)));
+    fn ai_add_key(&self, text: String, service: Option<Service>) -> Answer<KeyCheck> {
+        self.with_state(|s| s.calls.push(SettingsCall::AiAddKey(text, service)));
         self.next_check()
     }
 
@@ -2103,9 +2116,32 @@ impl SettingsBrain for FakeSettingsBrain {
         Box::pin(std::future::ready(Ok(said)))
     }
 
-    fn ai_set_default(&self, id: String, model: String) -> Answer<Result<(), String>> {
-        self.with_state(|s| s.calls.push(SettingsCall::AiSetDefault(id, model)));
-        Box::pin(std::future::ready(Ok(())))
+    fn ai_rename_key(&self, id: String, name: String) -> Answer<Result<String, String>> {
+        let said = self.with_state(|s| {
+            s.calls.push(SettingsCall::AiRenameKey(id, name.clone()));
+            s.ai_rename
+                .clone()
+                .unwrap_or_else(|| Ok(flashrail_core::ai::catalog::words::named(&name)))
+        });
+        Box::pin(std::future::ready(said))
+    }
+
+    fn ai_replace_key(&self, new_id: String, old_id: String) -> Answer<Result<String, String>> {
+        let said = self.with_state(|s| {
+            s.calls.push(SettingsCall::AiReplaceKey(new_id, old_id));
+            s.ai_replace.clone().unwrap_or_else(|| Ok(String::new()))
+        });
+        Box::pin(std::future::ready(said))
+    }
+
+    fn ai_set_default(&self, id: String, model: String) -> Answer<Result<String, String>> {
+        let said = self.with_state(|s| {
+            s.calls.push(SettingsCall::AiSetDefault(id, model.clone()));
+            s.ai_default
+                .clone()
+                .unwrap_or_else(|| Ok(flashrail_core::ai::catalog::words::new_chats_now_use(&model)))
+        });
+        Box::pin(std::future::ready(said))
     }
 
     fn ai_set_effort(

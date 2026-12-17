@@ -1331,6 +1331,44 @@ impl Chat {
         self.held.lock().ok()?.find(id)?.answerer.clone()
     }
 
+    /// Every provider id a conversation records as its answerer.
+    pub fn answerer_ids(&self) -> std::collections::BTreeSet<String> {
+        let Ok(held) = self.held.lock() else {
+            return std::collections::BTreeSet::new();
+        };
+        held.open
+            .iter()
+            .chain(held.past.iter())
+            .filter_map(|one| one.answerer.as_ref().map(|answerer| answerer.provider.clone()))
+            .collect()
+    }
+
+    /// Whether a conversation answered by `provider` holds an answer or waits for one.
+    pub fn busy_with(&self, provider: &str) -> bool {
+        let Ok(held) = self.held.lock() else {
+            return true;
+        };
+        held.open.iter().chain(held.past.iter()).any(|one| {
+            one.answerer.as_ref().is_some_and(|answerer| answerer.provider == provider)
+                && (one.replies() > 0 || held.asking.as_deref() == Some(one.id.as_str()))
+        })
+    }
+
+    /// Points every conversation answered by `from` that holds no answer at `to`.
+    pub fn repoint(&self, from: &str, to: &str) {
+        let Ok(mut held) = self.held.lock() else {
+            return;
+        };
+        let held = &mut *held;
+        for one in held.open.iter_mut().chain(held.past.iter_mut()) {
+            if one.replies() == 0 {
+                if let Some(answerer) = one.answerer.as_mut().filter(|answerer| answerer.provider == from) {
+                    answerer.provider = to.to_string();
+                }
+            }
+        }
+    }
+
     /// Whether a conversation holds an answer.
     pub fn has_answers(&self, id: &str) -> bool {
         self.held

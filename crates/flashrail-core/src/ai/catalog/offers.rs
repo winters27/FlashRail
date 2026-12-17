@@ -254,24 +254,40 @@ pub fn build(inputs: &OfferInputs) -> Vec<ModelOffer> {
     placed.into_iter().map(|placed| placed.offer).collect()
 }
 
+/// Whether a chat can carry on with this offer: pickable, a chat model, on a working key, and
+/// answering on the key's plan.
+pub fn qualifies(offer: &ModelOffer) -> bool {
+    offer.pickable
+        && offer.chat
+        && offer.key_working
+        && matches!(
+            offer.access,
+            Access::Free { .. } | Access::Local | Access::Included | Access::FreeOrPaid | Access::Paid
+        )
+}
+
 /// The offer to start with: a recommended one first, else the first qualifying `Main` offer.
 pub fn suggest(offers: &[ModelOffer], service: Service) -> Option<&ModelOffer> {
-    let qualifies = |offer: &&ModelOffer| {
-        offer.pickable
-            && offer.chat
-            && offer.key_working
-            && matches!(
-                offer.access,
-                Access::Free { .. } | Access::Local | Access::Included | Access::FreeOrPaid | Access::Paid
-            )
-    };
     for id in plans::recommended(service) {
         let id = model_key(id);
-        if let Some(offer) = offers.iter().filter(qualifies).find(|offer| model_key(&offer.id) == id) {
+        if let Some(offer) = offers.iter().filter(|offer| qualifies(offer)).find(|offer| model_key(&offer.id) == id) {
             return Some(offer);
         }
     }
-    offers.iter().filter(|offer| offer.group == Group::Main).find(qualifies)
+    offers.iter().filter(|offer| offer.group == Group::Main).find(|offer| qualifies(offer))
+}
+
+/// What AI Chat's button for a pasted key continues the open chat with: the chat's own model when
+/// the new key offers it, else the suggestion (V4-3). Answers the model and the button's label.
+pub fn continue_label(offers: &[ModelOffer], chat_model: &str, suggested_model: &str, suggested_name: &str) -> (String, String) {
+    let own = model_key(chat_model);
+    if !own.is_empty() && offers.iter().any(|offer| qualifies(offer) && model_key(&offer.id) == own) {
+        return (chat_model.to_string(), super::words::continue_this_chat(&super::words::this_key()));
+    }
+    (
+        suggested_model.to_string(),
+        super::words::continue_this_chat(&format!("{suggested_name} on {}", super::words::this_key())),
+    )
 }
 
 #[cfg(test)]

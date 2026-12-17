@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::effort::{self, Levels};
 use super::health::{self, HealthInputs};
 use super::listing::{self, FetchError, Refusal};
+use super::naming::{self, KeyName};
 use super::offers::{self, OfferInputs};
 use super::recognize::{self, recognize};
 use super::{
@@ -26,13 +27,60 @@ struct Checked {
 }
 
 enum Saved {
-    Done,
+    Done(Outcome),
     Superseded,
     Failed(String),
 }
 
+/// Where an accepted key is saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Place {
+    /// The service's first key.
+    New,
+    /// A provider of the service saved without a key (v0.4.8), filled in place.
+    Fill(String),
+    /// The service's only key, unnamed, which the service refused just now: the new key takes its place.
+    Refill { id: String, fingerprint: String },
+    /// A further key of the service, under its own id.
+    Beside,
+}
+
+/// What the save did, read inside the preferences closure.
+struct Outcome {
+    id: String,
+    place: Place,
+    default_before: Option<(String, String)>,
+    default_after: Option<(String, String)>,
+}
+
 fn now() -> i64 {
     crate::state::now_seconds()
+}
+
+/// Every id a key may not be given: the configured ones, and for a keyed or custom service every id
+/// a conversation or a spending account still names, so a new key never inherits another's chats.
+fn used_ids(core: &'static Core, providers: &[Provider], service: Service) -> BTreeSet<String> {
+    let mut used: BTreeSet<String> = providers.iter().map(|provider| provider.id.clone()).collect();
+    if Service::KEYED.contains(&service) || service == Service::Custom {
+        used.extend(core.chat.answerer_ids());
+        used.extend(core.ledger.report(crate::dates::today()).into_iter().map(|usage| usage.provider));
+    }
+    used
+}
+
+/// A new key's id: the bare preset id for a service's first key while nothing names it, else
+/// `<preset>-<n>` from the clock, past every id in `used`; Custom is always numbered.
+fn mint_id(service: Service, used: &BTreeSet<String>, now: i64, first: bool) -> String {
+    let bare = service.preset_id();
+    if let Some(bare) = bare.filter(|bare| first && !used.contains(*bare)) {
+        return bare.to_string();
+    }
+    let prefix = bare.unwrap_or("custom");
+    let mut n = now.max(1);
+    while used.contains(&format!("{prefix}-{n}")) {
+        n += 1;
+    }
+    format!("{prefix}-{n}")
 }
 
 fn preset(service: Service) -> Provider {
@@ -209,55 +257,119 @@ fn superseded(check: KeyCheck) -> KeyCheck {
     KeyCheck { verdict: Verdict::Superseded, ..check }
 }
 
-async fn save_provider(
-    core: &'static Core,
+/// Settles a placement on the live providers: a target gone or holding another key by now goes
+/// beside, and beside with no key of the service left is the service's first.
+fn settle(providers: &[Provider], service: Service, place: Place) -> Place {
+    let held = |id: &str| providers.iter().find(|held| held.id == id);
+    match place {
+        Place::Fill(id) if held(&id).is_some_and(|slot| slot.api_key.trim().is_empty()) => Place::Fill(id),
+        Place::Refill { id, fingerprint } if held(&id).is_some_and(|slot| fingerprint_of(slot) == fingerprint) => {
+            Place::Refill { id, fingerprint }
+        }
+        _ if providers.iter().any(|held| Service::of(held) == service) => Place::Beside,
+        _ => Place::New,
+    }
+}
+
+/// The model a saved key starts with. Checked (`offers` given): a slot's own model while the key
+/// offers it, else the suggestion, else `fallback`. Unchecked: the slot's model, else `fallback`.
+fn starting_model(offers: Option<&[ModelOffer]>, service: Service, slot: Option<&Provider>, fallback: &str) -> String {
+    match offers {
+        Some(offers) => chosen_model(offers, service, slot, fallback),
+        None => slot
+            .map(|slot| slot.model.trim())
+            .filter(|model| !model.is_empty())
+            .map_or_else(|| fallback.to_string(), str::to_string),
+    }
+}
+
+struct Placing<'a> {
     service: Service,
     generation: u64,
-    new: Provider,
+    candidate: Provider,
+    place: Place,
     take_default: bool,
-    levels: Option<Levels>,
-) -> Saved {
+    offers: Option<&'a [ModelOffer]>,
+    facts: Option<&'a KeyFacts>,
+    fallback: String,
+}
+
+/// Saves a key where `place` says, settled on the live providers inside the preferences lock: a
+/// filled or refilled slot takes the key, its address and its model and keeps its id and name; a
+/// new or beside key gets a minted id.
+async fn save_placed(core: &'static Core, placing: Placing<'_>) -> Saved {
+    let Placing { service, generation, candidate, place, take_default, offers, facts, fallback } = placing;
     let mut stale = false;
+    let mut outcome = None;
     let saved = crate::commands::settings::change_preferences(core, |prefs| {
         if !core.catalogs.is_newest(service, generation) {
             stale = true;
             return;
         }
         let before = chosen(&prefs.ai);
+        let default_before = before.as_ref().map(|held| (held.id.clone(), held.model.clone()));
         let ai = &mut prefs.ai;
+        let place = settle(&ai.providers, service, place);
         let takes = take_default || before.is_none();
-        let replaced = ai.providers.iter().find(|held| held.id == new.id).and_then(|held| held.effort);
-        let old = if takes { before.as_ref().and_then(|before| before.effort) } else { replaced };
-        let new = Provider { effort: effort::carry(old, levels.as_ref()), ..new };
-        match ai.providers.iter_mut().find(|held| held.id == new.id) {
-            Some(held) => *held = new.clone(),
-            None => ai.providers.push(new.clone()),
-        }
+        let id = match &place {
+            Place::Fill(id) | Place::Refill { id, .. } => {
+                let model = starting_model(offers, service, ai.providers.iter().find(|held| held.id == *id), &fallback);
+                if let Some(slot) = ai.providers.iter_mut().find(|held| held.id == *id) {
+                    let old = if takes { before.as_ref().and_then(|before| before.effort) } else { slot.effort };
+                    slot.api_key = candidate.api_key.clone();
+                    slot.base_url = candidate.base_url.clone();
+                    slot.model = model;
+                    slot.effort = effort::carry(old, effort::levels_here(slot, &slot.model, facts).as_ref());
+                }
+                id.clone()
+            }
+            Place::New | Place::Beside => {
+                let used = used_ids(core, &ai.providers, service);
+                let mut new = candidate.clone();
+                new.id = mint_id(service, &used, now(), place == Place::New);
+                new.model = starting_model(offers, service, None, &fallback);
+                let old = if takes { before.as_ref().and_then(|before| before.effort) } else { new.effort };
+                new.effort = effort::carry(old, effort::levels_here(&new, &new.model, facts).as_ref());
+                ai.providers.push(new.clone());
+                new.id
+            }
+        };
         match before {
-            _ if takes => ai.provider = new.id.clone(),
+            _ if takes => ai.provider = id.clone(),
             Some(before) => ai.provider = before.id,
             None => {}
         }
+        let default_after = chosen(&prefs.ai).map(|held| (held.id, held.model));
+        outcome = Some(Outcome { id, place, default_before, default_after });
     })
     .await;
-    match saved {
-        Err(why) => Saved::Failed(why),
-        Ok(_) if stale => Saved::Superseded,
-        Ok(_) => Saved::Done,
+    match (saved, outcome) {
+        (Err(why), _) => Saved::Failed(why),
+        (Ok(_), Some(outcome)) if !stale => Saved::Done(outcome),
+        (Ok(_), _) => Saved::Superseded,
     }
 }
 
-async fn default_model_name(core: &'static Core) -> String {
+/// A key's model as sentences name it: "Gemini 3.8 Flash", or "Gemini 3.8 Flash on Work" when
+/// another key of its service is configured.
+fn model_on_its_key(provider: &Provider, facts: Option<&KeyFacts>, names: &BTreeMap<String, KeyName>) -> String {
+    words::model_on_key(&model_name(provider, facts), names.get(&provider.id).and_then(|name| name.qualifier.as_ref()))
+}
+
+async fn default_model_words(core: &'static Core) -> String {
     let ai = core.prefs.inner.lock().await.ai.clone();
+    let names = naming::key_names(&ai.providers);
     chosen(&ai)
-        .map(|default| model_name(&default, core.keys.get(&default.id).as_ref()))
+        .map(|default| model_on_its_key(&default, core.keys.get(&default.id).as_ref(), &names))
         .unwrap_or_default()
 }
 
+/// The model a key keeps: the one the person chose while the key can still ask it, else the
+/// suggestion, else `fallback`.
 fn chosen_model(offers: &[ModelOffer], service: Service, existing: Option<&Provider>, fallback: &str) -> String {
     if let Some(existing) = existing {
         let key = model_key(&existing.model);
-        if !key.is_empty() && offers.iter().any(|offer| offer.pickable && model_key(&offer.id) == key) {
+        if !key.is_empty() && offers.iter().any(|offer| offer.pickable && offer.key_working && model_key(&offer.id) == key) {
             return existing.model.clone();
         }
     }
@@ -268,17 +380,60 @@ struct Saving {
     service: Service,
     generation: u64,
     candidate: Provider,
-    existing: Option<Provider>,
+    place: Place,
     checked: Checked,
     fallback_model: String,
+    /// Each other key of the service, as a check made just now found it.
+    fresh: BTreeMap<String, Verdict>,
+}
+
+/// Where the key went, said after the verdict: the beside or refilled sentence, for a keyed
+/// service only; `None` keeps the first key's words.
+fn placement_words(
+    service: Service,
+    outcome: &Outcome,
+    siblings: &[&Provider],
+    names: &BTreeMap<String, KeyName>,
+    fresh: &BTreeMap<String, Verdict>,
+    refilled_mention: Option<&str>,
+) -> Option<String> {
+    if !Service::KEYED.contains(&service) {
+        return None;
+    }
+    let mention = |id: &str| names.get(id).map(|name| name.mention.clone()).unwrap_or_default();
+    match (&outcome.place, siblings) {
+        (Place::Refill { .. }, _) => refilled_mention.map(|old| words::refilled(service, old)),
+        (Place::Beside, []) => None,
+        (Place::Beside, _) => Some(match replace_target(siblings, fresh) {
+            Some(target) if fresh.get(&target.id) == Some(&Verdict::NotAccepted) => {
+                words::beside_refused(service, &mention(&target.id))
+            }
+            _ if siblings.len() == 1 => words::beside(service, &mention(&siblings[0].id)),
+            _ => words::beside_many(service),
+        }),
+        _ => None,
+    }
+}
+
+/// The key Replace … instead offers to take the place of: the only other key of the service,
+/// else the only one of them refused just now.
+fn replace_target<'a>(siblings: &[&'a Provider], fresh: &BTreeMap<String, Verdict>) -> Option<&'a Provider> {
+    if let [only] = siblings {
+        return Some(*only);
+    }
+    let mut refused = siblings.iter().copied().filter(|held| fresh.get(&held.id) == Some(&Verdict::NotAccepted));
+    match (refused.next(), refused.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    }
 }
 
 async fn save_checked(core: &'static Core, check: KeyCheck, saving: Saving) -> KeyCheck {
-    let Saving { service, generation, mut candidate, existing, checked, fallback_model } = saving;
+    let Saving { service, generation, candidate, place, checked, fallback_model, fresh } = saving;
     let at = now();
     let fingerprint = fingerprint_of(&candidate);
     let tail = tail_of(&candidate);
-    let fresh = KeyFacts {
+    let fresh_facts = KeyFacts {
         fingerprint: fingerprint.clone(),
         tail: tail.clone(),
         verdict: Some(checked.verdict),
@@ -288,54 +443,102 @@ async fn save_checked(core: &'static Core, check: KeyCheck, saving: Saving) -> K
     };
     let usage = core.ledger.report(crate::dates::today());
     let listing = checked.listing.clone().unwrap_or_default();
-    let offers = offers_for(&candidate, Some(&fresh), &listing, &usage);
+    let offers = offers_for(&candidate, Some(&fresh_facts), &listing, &usage);
     let accepted = matches!(checked.verdict, Verdict::Accepted | Verdict::AcceptedUnlisted);
     let suggested = offers::suggest(&offers, service)
         .filter(|_| accepted)
         .map(|offer| (offer.id.clone(), offer.name.clone()));
     let default = default_health(core).await;
     let take_default = suggested.is_some() && default.as_ref().is_some_and(|(_, health)| FAILING_DEFAULT.contains(health));
-    candidate.model = match &suggested {
-        Some((model, _)) if take_default => model.clone(),
-        _ => chosen_model(&offers, service, existing.as_ref(), &fallback_model),
-    };
-    let offers = offers_for(&candidate, Some(&fresh), &listing, &usage);
-    let provider_id = candidate.id.clone();
-    let use_for_new_chats = match (&suggested, &default) {
-        (Some((model, name)), Some((default_id, Health::Works))) if *default_id != provider_id => {
-            Some(KeyButton::UseForNewChats { provider_id: provider_id.clone(), model: model.clone(), name: name.clone() })
-        }
+    let held_before = core.prefs.inner.lock().await.ai.providers.clone();
+    let refilled_mention = match &place {
+        Place::Refill { id, .. } => held_before
+            .iter()
+            .find(|held| held.id == *id)
+            .map(|old| naming::key_name(old, &held_before).mention),
         _ => None,
     };
 
-    let levels = effort::levels_here(&candidate, &candidate.model, Some(&fresh));
-    match save_provider(core, service, generation, candidate, take_default, levels).await {
+    let placing = Placing {
+        service,
+        generation,
+        candidate: candidate.clone(),
+        place,
+        take_default,
+        offers: Some(&offers),
+        facts: Some(&fresh_facts),
+        fallback: fallback_model,
+    };
+    let outcome = match save_placed(core, placing).await {
         Saved::Superseded => return superseded(check),
         Saved::Failed(why) => return KeyCheck { verdict: Verdict::Unexpected, words: why, ..check },
-        Saved::Done => {}
-    }
+        Saved::Done(outcome) => outcome,
+    };
 
-    core.keys.reset(&provider_id, &fingerprint, &tail, checked.verdict, checked.listing.clone(), at);
+    core.keys.reset(&outcome.id, &fingerprint, &tail, checked.verdict, checked.listing.clone(), at);
     core.keys.save(core);
     core.catalogs.publish(core);
 
-    let said = match (checked.verdict, service, &suggested) {
-        (verdict, _, Some((_, name))) if take_default => {
-            words::accepted_now_default(service, verdict == Verdict::AcceptedUnlisted, name)
+    let providers = core.prefs.inner.lock().await.ai.providers.clone();
+    let names = naming::key_names(&providers);
+    let saved = providers.iter().find(|held| held.id == outcome.id).cloned().unwrap_or_else(|| candidate.clone());
+    let offers = offers_for(&saved, core.keys.get(&outcome.id).as_ref(), &listing, &usage);
+    let siblings: Vec<&Provider> = providers.iter().filter(|held| naming::are_siblings(&saved, held)).collect();
+    let default_words = default_model_words(core).await;
+    let now_default = outcome.default_before != outcome.default_after
+        && outcome.default_after.as_ref().is_some_and(|(id, _)| *id == outcome.id);
+
+    let said = match placement_words(service, &outcome, &siblings, &names, &fresh, refilled_mention.as_deref()) {
+        Some(placement) => {
+            let said = match checked.verdict {
+                Verdict::Accepted => placement,
+                verdict => words::after_verdict(&refused_words(service, verdict, checked.refusal.as_ref()), &placement, service),
+            };
+            if now_default {
+                format!("{said} {}", words::new_chats_now_use(&default_words))
+            } else {
+                said
+            }
         }
-        (Verdict::Accepted, Service::Local | Service::ClaudeCode, _) => {
-            words::new_chats_now_use(&default_model_name(core).await)
-        }
-        (Verdict::Accepted, _, _) => words::accepted(service, &default_model_name(core).await),
-        (verdict, _, _) => refused_words(service, verdict, checked.refusal.as_ref()),
+        None => match (checked.verdict, service) {
+            (verdict, _) if take_default && now_default => {
+                words::accepted_now_default(service, verdict == Verdict::AcceptedUnlisted, &default_words)
+            }
+            (Verdict::Accepted, Service::Local | Service::ClaudeCode) => words::new_chats_now_use(&default_words),
+            (Verdict::Accepted, _) => words::accepted(service, &default_words),
+            (verdict, _) => refused_words(service, verdict, checked.refusal.as_ref()),
+        },
     };
-    let mut offered = buttons(checked.verdict, service, false);
-    offered.extend(use_for_new_chats);
+
+    let beside = outcome.place == Place::Beside && Service::KEYED.contains(&service) && !siblings.is_empty();
+    let another_default = outcome.default_after.as_ref().is_some_and(|(id, _)| *id != outcome.id);
+    let use_for_new_chats = match &suggested {
+        Some((model, name)) if another_default => Some(KeyButton::UseForNewChats {
+            provider_id: outcome.id.clone(),
+            model: model.clone(),
+            name: if beside { words::this_key() } else { name.clone() },
+            model_name: name.clone(),
+        }),
+        _ => None,
+    };
+    let offered = if beside {
+        let mut offered = vec![KeyButton::NameKey { provider_id: outcome.id.clone() }];
+        offered.extend(use_for_new_chats);
+        if let Some(target) = replace_target(&siblings, &fresh) {
+            let old = names.get(&target.id).map(|name| name.key.clone()).unwrap_or_default();
+            offered.push(KeyButton::ReplaceInstead { provider_id: outcome.id.clone(), old_id: target.id.clone(), old });
+        }
+        offered
+    } else {
+        let mut offered = buttons(checked.verdict, service, false);
+        offered.extend(use_for_new_chats);
+        offered
+    };
     KeyCheck {
         verdict: checked.verdict,
         words: said,
         saved: true,
-        provider_id: Some(provider_id),
+        provider_id: Some(outcome.id),
         offers,
         buttons: offered,
         ..check
@@ -368,9 +571,97 @@ async fn default_health(core: &'static Core) -> Option<(String, Health)> {
     Some((default.id, standing.health))
 }
 
-/// Checks a pasted key with its service and saves it when the service accepts it (4.2, R2, R4,
-/// R17, R18, R29).
-pub async fn add_key(core: &'static Core, text: String, service: Option<Service>, replace: bool) -> KeyCheck {
+/// What a check made just now changes in a key's facts: its listing, and its verdict unless the
+/// service could not say (unreachable, an unexpected answer, a key not active yet).
+fn learn_check(facts: &mut KeyFacts, checked: &Checked, tail: String, at: i64) -> bool {
+    let before = facts.clone();
+    facts.tail = tail;
+    if !matches!(checked.verdict, Verdict::Unreachable | Verdict::Unexpected | Verdict::NotActiveYet)
+        && facts.verdict != Some(checked.verdict)
+    {
+        facts.verdict = Some(checked.verdict);
+        facts.verdict_at = at;
+    }
+    if let Some(listing) = &checked.listing {
+        facts.listing = Some(listing.clone());
+    }
+    *facts != before
+}
+
+/// Lists each other key of the service again now, in order, at its own address, and keeps what
+/// each answer says in that key's facts while it is still held with the key it was listed with.
+/// A key that was accepted before and is now "not active yet" is refused: only a new key waits
+/// to be switched on. Answers each key's fresh verdict.
+async fn recheck(
+    core: &'static Core,
+    service: Service,
+    generation: u64,
+    siblings: &[Provider],
+) -> BTreeMap<String, Verdict> {
+    let mut fresh = BTreeMap::new();
+    for sibling in siblings {
+        if !core.catalogs.is_newest(service, generation) {
+            break;
+        }
+        let mut probe = sibling.clone();
+        probe.base_url = core
+            .catalogs
+            .stand_in(service)
+            .or_else(|| Some(sibling.base_url.trim().to_string()).filter(|url| !url.is_empty()))
+            .unwrap_or_else(|| core.catalogs.base_url(service));
+        let mut checked = listed(&probe, service).await;
+        let fingerprint = fingerprint_of(sibling);
+        let was_accepted = own_facts(sibling, core.keys.get(&sibling.id).as_ref())
+            .is_some_and(|facts| matches!(facts.verdict, Some(Verdict::Accepted | Verdict::AcceptedUnlisted)));
+        if checked.verdict == Verdict::NotActiveYet && was_accepted {
+            checked.verdict = Verdict::NotAccepted;
+        }
+        let changed = {
+            let prefs = core.prefs.inner.lock().await;
+            let held = prefs.ai.providers.iter().any(|held| held.id == sibling.id && fingerprint_of(held) == fingerprint);
+            held && core.keys.apply(&sibling.id, &fingerprint, |facts| learn_check(facts, &checked, tail_of(sibling), now()))
+        };
+        if changed {
+            core.catalogs.publish(core);
+        }
+        fresh.insert(sibling.id.clone(), checked.verdict);
+    }
+    fresh
+}
+
+/// Where a key the service accepted goes among the keys held for it (4.3): an empty v0.4.8 slot
+/// is filled; the only key of a keyed service, unnamed and refused by a check made now, is
+/// refilled; any other key of a keyed service stays and the new one sits beside it.
+async fn placement(
+    core: &'static Core,
+    service: Service,
+    generation: u64,
+    providers: &[Provider],
+) -> (Place, BTreeMap<String, Verdict>) {
+    let slots: Vec<Provider> = providers.iter().filter(|held| Service::of(held) == service).cloned().collect();
+    if let Some(empty) = slots.iter().find(|held| held.api_key.trim().is_empty()) {
+        return (Place::Fill(empty.id.clone()), BTreeMap::new());
+    }
+    let Some(first) = slots.first() else {
+        return (Place::New, BTreeMap::new());
+    };
+    if !Service::KEYED.contains(&service) {
+        return (Place::Fill(first.id.clone()), BTreeMap::new());
+    }
+    let fresh = recheck(core, service, generation, &slots).await;
+    let place = match slots.as_slice() {
+        [only] if !naming::is_named(only) && fresh.get(&only.id) == Some(&Verdict::NotAccepted) => {
+            Place::Refill { id: only.id.clone(), fingerprint: fingerprint_of(only) }
+        }
+        _ => Place::Beside,
+    };
+    (place, fresh)
+}
+
+/// Checks a pasted key with its service and saves it when the service accepts it: as the
+/// service's first key, in an empty slot, in place of its only key when that key is refused now,
+/// else beside the keys already held (4.3).
+pub async fn add_key(core: &'static Core, text: String, service: Option<Service>) -> KeyCheck {
     let (key, service, guessed_openai, warning) = match found_key(core, &text, service) {
         Ok(found) => found,
         Err(check) => return check,
@@ -383,13 +674,8 @@ pub async fn add_key(core: &'static Core, text: String, service: Option<Service>
     if let Some(held) = already_added(&ai.providers, &fingerprint) {
         return KeyCheck { verdict: Verdict::AlreadyAdded, words: words::already_added(), provider_id: Some(held), ..check };
     }
-    let existing = ai.providers.iter().find(|held| Service::of(held) == service).cloned();
 
     let mut candidate = preset(service);
-    if let Some(existing) = &existing {
-        candidate.id = existing.id.clone();
-        candidate.name = existing.name.clone();
-    }
     candidate.base_url = core.catalogs.base_url(service);
     candidate.api_key = key;
 
@@ -429,48 +715,36 @@ pub async fn add_key(core: &'static Core, text: String, service: Option<Service>
         };
     }
 
-    if let Some(existing) = &existing {
-        let old_refused = core
-            .keys
-            .get(&existing.id)
-            .is_some_and(|facts| facts.verdict == Some(Verdict::NotAccepted) && facts.fingerprint == fingerprint_of(existing));
-        if !replace && !existing.api_key.trim().is_empty() && !old_refused {
-            if !core.catalogs.is_newest(service, generation) {
-                return superseded(check);
-            }
-            return KeyCheck {
-                verdict: Verdict::AskReplace,
-                words: words::ask_replace(service, &tail_of(existing)),
-                buttons: vec![KeyButton::Replace, KeyButton::KeepOld],
-                ..check
-            };
-        }
-    }
-
+    let providers = core.prefs.inner.lock().await.ai.providers.clone();
+    let (place, fresh) = placement(core, service, generation, &providers).await;
     let fallback_model = preset(service).model;
-    save_checked(core, check, Saving { service, generation, candidate, existing, checked, fallback_model }).await
+    save_checked(core, check, Saving { service, generation, candidate, place, checked, fallback_model, fresh }).await
 }
 
-/// Checks every full-shape key in pasted text in turn, never replacing a key already held (A3).
+/// Checks every full-shape key in pasted text in turn, each placed as `add_key` places it; when
+/// the paste holds two keys of one service, each of their lines leads with the key's end.
 pub async fn add_keys(core: &'static Core, text: String) -> Vec<KeyCheck> {
     let Some(screened) = recognize::screen(&text) else {
         return Vec::new();
     };
     let mut checks = Vec::new();
-    for (service, key) in screened.keys {
-        let check = add_key(core, key, Some(service), false).await;
-        if check.verdict != Verdict::AskReplace {
+    for (service, key) in &screened.keys {
+        let mut check = add_key(core, key.clone(), Some(*service)).await;
+        if check.verdict == Verdict::Superseded {
             checks.push(check);
-            continue;
+            break;
         }
-        let ai = core.prefs.inner.lock().await.ai.clone();
-        let old_tail = ai.providers.iter().find(|held| Service::of(held) == service).map(tail_of).unwrap_or_default();
-        checks.push(KeyCheck { words: words::add_on_its_own(service, &old_tail), buttons: Vec::new(), ..check });
+        let several = screened.keys.iter().filter(|(other, _)| other == service).count() > 1;
+        if several && !check.words.is_empty() {
+            check.words = format!("{}{}", words::key_ending_lead(&check.tail), check.words);
+        }
+        checks.push(check);
     }
     checks
 }
 
-/// Saves a pasted key without checking it, after the service could not be reached.
+/// Saves a pasted key without checking it, after the service could not be reached: in an empty
+/// slot, else beside the service's keys, else as its first.
 pub async fn add_key_unchecked(core: &'static Core, text: String, service: Option<Service>) -> KeyCheck {
     let (key, service, _, _) = match found_key(core, &text, service) {
         Ok(found) => found,
@@ -485,26 +759,23 @@ pub async fn add_key_unchecked(core: &'static Core, text: String, service: Optio
     if let Some(held) = already_added(&ai.providers, &fingerprint) {
         return KeyCheck { verdict: Verdict::AlreadyAdded, words: words::already_added(), provider_id: Some(held), ..check };
     }
-    let existing = ai.providers.iter().find(|held| Service::of(held) == service).cloned();
+    let slots: Vec<&Provider> = ai.providers.iter().filter(|held| Service::of(held) == service).collect();
+    let place = match slots.iter().find(|held| held.api_key.trim().is_empty()) {
+        Some(empty) => Place::Fill(empty.id.clone()),
+        None if slots.is_empty() => Place::New,
+        None => Place::Beside,
+    };
 
     let mut candidate = preset(service);
-    if let Some(existing) = &existing {
-        candidate.id = existing.id.clone();
-        candidate.name = existing.name.clone();
-        if !existing.model.trim().is_empty() {
-            candidate.model = existing.model.clone();
-        }
-    }
     candidate.base_url = core.catalogs.base_url(service);
     candidate.api_key = key;
-    let provider_id = candidate.id.clone();
-
-    let levels = effort::levels_here(&candidate, &candidate.model, None);
-    match save_provider(core, service, generation, candidate, false, levels).await {
+    let fallback = candidate.model.clone();
+    let placing = Placing { service, generation, candidate, place, take_default: false, offers: None, facts: None, fallback };
+    let provider_id = match save_placed(core, placing).await {
         Saved::Superseded => return superseded(check),
         Saved::Failed(why) => return KeyCheck { verdict: Verdict::Unexpected, words: why, ..check },
-        Saved::Done => {}
-    }
+        Saved::Done(outcome) => outcome.id,
+    };
     core.keys.reset(&provider_id, &fingerprint, &tail, Verdict::NotCheckedYet, None, now());
     core.keys.save(core);
     core.catalogs.publish(core);
@@ -519,12 +790,19 @@ pub async fn add_key_unchecked(core: &'static Core, text: String, service: Optio
     }
 }
 
-/// Checks and saves a service at an address of the person's own (R17).
+/// Checks and saves a service at an address of the person's own (R17), under a `custom-<n>` id
+/// no conversation or spending account names.
 pub async fn add_custom(core: &'static Core, name: String, address: String, key: Option<String>) -> KeyCheck {
     let service = Service::Custom;
     let generation = core.catalogs.next_generation(service);
     let key = key.map(|key| key.trim().to_string()).unwrap_or_default();
     let check = KeyCheck { service: Some(service), tail: recognize::tail(&key), ..KeyCheck::default() };
+
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if recognize::screen(&name).is_some() {
+        core.catalogs.cancel_all();
+        return KeyCheck { verdict: Verdict::NotAKey, words: words::name_looks_like_a_key(), ..check };
+    }
 
     let ai = core.prefs.inner.lock().await.ai.clone();
     if !key.is_empty() {
@@ -533,14 +811,9 @@ pub async fn add_custom(core: &'static Core, name: String, address: String, key:
         }
     }
 
-    let mut minted = now();
-    while ai.providers.iter().any(|held| held.id == format!("custom-{minted}")) {
-        minted += 1;
-    }
-    let name = name.trim();
     let candidate = Provider {
-        id: format!("custom-{minted}"),
-        name: if name.is_empty() { service.name().to_string() } else { name.to_string() },
+        id: mint_id(service, &used_ids(core, &ai.providers, service), now(), false),
+        name: if name.is_empty() { service.name().to_string() } else { name },
         wire: Wire::OpenAi,
         base_url: address.trim().to_string(),
         api_key: key,
@@ -562,7 +835,8 @@ pub async fn add_custom(core: &'static Core, name: String, address: String, key:
     }
 
     let fallback_model = first_chat_model(checked.listing.as_ref());
-    save_checked(core, check, Saving { service, generation, candidate, existing: None, checked, fallback_model }).await
+    let saving = Saving { service, generation, candidate, place: Place::New, checked, fallback_model, fresh: BTreeMap::new() };
+    save_checked(core, check, saving).await
 }
 
 fn first_chat_model(listing: Option<&Listing>) -> String {
@@ -617,66 +891,66 @@ pub async fn add_local(core: &'static Core, service: Service) -> KeyCheck {
         Service::Local => first_chat_model(checked.listing.as_ref()),
         _ => candidate.model.clone(),
     };
-    save_checked(core, check, Saving { service, generation, candidate, existing, checked, fallback_model }).await
+    let place = existing.map_or(Place::New, |existing| Place::Fill(existing.id));
+    let saving = Saving { service, generation, candidate, place, checked, fallback_model, fresh: BTreeMap::new() };
+    save_checked(core, check, saving).await
 }
 
-fn suggestion(providers: &[Provider], facts: &BTreeMap<String, KeyFacts>, usage: &[Usage]) -> Option<(String, ModelOffer)> {
-    providers.iter().find_map(|provider| {
-        let held = facts.get(&provider.id);
-        let listing = listing_for(provider, held)?;
-        let offers = offers_for(provider, held, &listing, usage);
-        offers::suggest(&offers, Service::of(provider)).map(|offer| (provider.id.clone(), offer.clone()))
-    })
-}
-
-/// Removes a key; when it answered new chats, the suggestion across the other keys does now, else
-/// the first other key that can chat with its own model. Answers "New chats now use <model>." or nothing.
+/// Removes a key; when it answered new chats, new chats carry on as a chat on a removed key
+/// would (its model on another key of its service first, then the suggestion), else with the
+/// first other key with its own model. Answers "New chats now use <model>." or nothing.
 pub async fn remove_key(core: &'static Core, provider_id: &str) -> Result<String, String> {
     let facts = core.keys.all();
-    let usage = core.ledger.report(crate::dates::today());
     let mut found = false;
     let mut said = String::new();
     crate::commands::settings::change_preferences(core, |prefs| {
-        let removed = chosen(&prefs.ai).filter(|default| default.id == provider_id);
-        let was_default = removed.is_some();
+        let default = chosen(&prefs.ai).filter(|default| default.id == provider_id);
         let before = prefs.ai.providers.len();
         prefs.ai.providers.retain(|held| held.id != provider_id);
         found = prefs.ai.providers.len() != before;
-        if !found || !was_default {
+        let Some(removed) = default.filter(|_| found) else {
             return;
-        }
-        let old = removed.and_then(|removed| removed.effort);
+        };
+        let old = removed.effort;
         let carried = |held: &mut Provider| {
             held.effort = effort::carry(old, effort::levels_here(held, &held.model, facts.get(&held.id)).as_ref());
         };
-        match suggestion(&prefs.ai.providers, &facts, &usage) {
+        let remaining = prefs.ai.providers.clone();
+        let names = naming::key_names(&remaining);
+        let among: Vec<&Provider> = remaining.iter().collect();
+        let inputs = HealthInputs {
+            answerer: None,
+            default: None,
+            providers: &remaining,
+            facts: &facts,
+            today: crate::dates::today(),
+            now: now(),
+            scoped_to_default: true,
+            offers: None,
+        };
+        match health::continuation(&inputs, &removed.model, Some(Service::of(&removed)), &among) {
             Some((id, offer)) => {
                 if let Some(held) = prefs.ai.providers.iter_mut().find(|held| held.id == id) {
                     held.model = offer.id.clone();
                     carried(held);
                 }
+                let qualifier = names.get(&id).and_then(|name| name.qualifier.as_ref());
+                said = words::new_chats_now_use(&words::model_on_key(&offer.name, qualifier));
                 prefs.ai.provider = id;
-                said = words::new_chats_now_use(&offer.name);
             }
-            None => {
-                let first = prefs
-                    .ai
-                    .providers
-                    .first()
-                    .map(|held| (held.id.clone(), model_name(held, facts.get(&held.id))));
-                match first {
-                    Some((id, name)) => {
-                        if !name.trim().is_empty() {
-                            said = words::new_chats_now_use(&name);
-                        }
-                        if let Some(held) = prefs.ai.providers.iter_mut().find(|held| held.id == id) {
-                            carried(held);
-                        }
-                        prefs.ai.provider = id;
+            None => match among.first() {
+                Some(first) => {
+                    let name = model_on_its_key(first, facts.get(&first.id), &names);
+                    if !name.trim().is_empty() {
+                        said = words::new_chats_now_use(&name);
                     }
-                    None => prefs.ai.provider = String::new(),
+                    if let Some(held) = prefs.ai.providers.iter_mut().find(|held| held.id == first.id) {
+                        carried(held);
+                    }
+                    prefs.ai.provider = first.id.clone();
                 }
-            }
+                None => prefs.ai.provider = String::new(),
+            },
         }
     })
     .await?;
@@ -689,25 +963,136 @@ pub async fn remove_key(core: &'static Core, provider_id: &str) -> Result<String
     Ok(said)
 }
 
-/// Makes one key's model the one new chats and Quick AI use.
-pub async fn set_default(core: &'static Core, provider_id: &str, model: &str) -> Result<(), String> {
-    let mut refused = None;
-    let facts = core.keys.get(provider_id);
+/// Makes one key's model the one new chats and Quick AI use; answers "New chats now use
+/// Gemini 3.8 Flash on Work."
+pub async fn set_default(core: &'static Core, provider_id: &str, model: &str) -> Result<String, String> {
+    let facts = core.keys.all();
+    let mut answer = Err(GONE.to_string());
     crate::commands::settings::change_preferences(core, |prefs| {
         let old = chosen(&prefs.ai).and_then(|default| default.effort);
         match prefs.ai.providers.iter_mut().find(|held| held.id == provider_id) {
-            None => refused = Some(GONE.to_string()),
+            None => {}
             Some(held) => {
                 if !model.trim().is_empty() {
                     held.model = model.trim().to_string();
                 }
-                held.effort = effort::carry(old, effort::levels_here(held, &held.model, facts.as_ref()).as_ref());
+                held.effort = effort::carry(old, effort::levels_here(held, &held.model, facts.get(&held.id)).as_ref());
+                let held = held.clone();
                 prefs.ai.provider = provider_id.to_string();
+                let names = naming::key_names(&prefs.ai.providers);
+                answer = Ok(words::new_chats_now_use(&model_on_its_key(&held, facts.get(&held.id), &names)));
             }
         }
     })
     .await?;
-    refused.map_or(Ok(()), Err)
+    answer
+}
+
+/// Names a key, or with an empty name gives it back its service's name (4.5).
+pub async fn rename(core: &'static Core, provider_id: &str, name: &str) -> Result<String, String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if recognize::screen(&name).is_some() {
+        return Err(words::name_looks_like_a_key());
+    }
+    if name.chars().count() > 40 {
+        return Err(words::name_too_long());
+    }
+    let mut answer = Err(GONE.to_string());
+    crate::commands::settings::change_preferences(core, |prefs| {
+        let providers = &mut prefs.ai.providers;
+        let Some(index) = providers.iter().position(|held| held.id == provider_id) else {
+            return;
+        };
+        let mut renamed = providers[index].clone();
+        renamed.name = if name.is_empty() { naming::default_name(Service::of(&renamed)) } else { name.clone() };
+        if !naming::is_named(&renamed) {
+            renamed.name = naming::default_name(Service::of(&renamed));
+        }
+        let taken = naming::is_named(&renamed)
+            && providers
+                .iter()
+                .any(|other| naming::are_siblings(&renamed, other) && naming::title_of(other).eq_ignore_ascii_case(&name));
+        if taken {
+            answer = Err(words::name_taken(&name));
+            return;
+        }
+        providers[index] = renamed;
+        let names = naming::key_names(providers);
+        let own = names.get(provider_id);
+        answer = Ok(match own {
+            _ if naming::is_named(&providers[index]) => words::named(&name),
+            Some(own) if own.qualifier.is_some() => words::unnamed(&own.key),
+            _ => String::new(),
+        });
+    })
+    .await?;
+    answer
+}
+
+/// Moves a key just added into another key's place (4.4): the old entry keeps its id, name and
+/// chats and takes the new key, its address and a model it can ask; the new entry goes. Refused
+/// once the new key has answered, is answering, or has spending of its own.
+pub async fn replace_with(core: &'static Core, new_id: &str, old_id: &str) -> Result<String, String> {
+    if new_id == old_id {
+        return Err(GONE.to_string());
+    }
+    let ai = core.prefs.inner.lock().await.ai.clone();
+    let facts = core.keys.all();
+    let usage = core.ledger.report(crate::dates::today());
+    let (Some(new), Some(_old)) = (
+        ai.providers.iter().find(|held| held.id == new_id),
+        ai.providers.iter().find(|held| held.id == old_id),
+    ) else {
+        return Err(GONE.to_string());
+    };
+    let offers = listing_for(new, facts.get(new_id))
+        .map(|listing| offers_for(new, facts.get(new_id), &listing, &usage))
+        .unwrap_or_default();
+
+    let mut answer = Err(GONE.to_string());
+    crate::commands::settings::change_preferences(core, |prefs| {
+        let ai = &mut prefs.ai;
+        let (Some(new), Some(old)) = (
+            ai.providers.iter().find(|held| held.id == new_id).cloned(),
+            ai.providers.iter().find(|held| held.id == old_id).cloned(),
+        ) else {
+            return;
+        };
+        let mention = naming::key_name(&old, &ai.providers).mention;
+        let service = Service::of(&new);
+        if service != Service::of(&old) {
+            answer = Err(words::cant_replace_other_service());
+            return;
+        }
+        let spent = core.ledger.report(crate::dates::today()).iter().any(|used| used.provider == new_id);
+        if core.chat.busy_with(new_id) || spent {
+            answer = Err(words::cant_replace_answered());
+            return;
+        }
+        let new_is_default = ai.provider == new_id;
+        let model = if new_is_default { new.model.clone() } else { chosen_model(&offers, service, Some(&old), &new.model) };
+        if let Some(slot) = ai.providers.iter_mut().find(|held| held.id == old_id) {
+            slot.api_key = new.api_key.clone();
+            slot.base_url = new.base_url.clone();
+            slot.model = model;
+        }
+        ai.providers.retain(|held| held.id != new_id);
+        if new_is_default {
+            ai.provider = old_id.to_string();
+        }
+        answer = Ok(words::replaced(&mention));
+    })
+    .await?;
+    if answer.is_ok() {
+        core.chat.repoint(new_id, old_id);
+        core.chat.save(core);
+        core.keys.rename(new_id, old_id);
+        core.keys.save(core);
+        core.catalogs.forget(new_id);
+        core.catalogs.forget(old_id);
+        core.catalogs.publish(core);
+    }
+    answer
 }
 
 /// Records the Google plan the person said.
@@ -718,12 +1103,11 @@ pub async fn set_plan(core: &'static Core, provider_id: &str, plan: PlanChoice) 
     }
 }
 
-/// The Google key's plan, as spending words read it; unknown without a Google key.
-pub fn google_plan(core: &'static Core, providers: &[Provider]) -> PlanChoice {
-    let facts = core.keys.all();
+/// The plan one key's spending is priced on; unknown when the key is gone or has none.
+pub fn plan_of(providers: &[Provider], facts: &BTreeMap<String, KeyFacts>, provider_id: &str) -> PlanChoice {
     providers
         .iter()
-        .find(|provider| Service::of(provider) == Service::Google)
+        .find(|provider| provider.id == provider_id)
         .and_then(|provider| own_facts(provider, facts.get(&provider.id)))
         .map_or(PlanChoice::Unknown, |facts| facts.plan.choice())
 }
@@ -762,13 +1146,25 @@ pub async fn set_model_id(core: &'static Core, provider_id: &str, id: &str) -> R
     .await
 }
 
-fn card_of(provider: &Provider, facts: Option<&KeyFacts>, usage: &[Usage], verdict_words: String, is_default: bool) -> KeyCard {
+fn card_of(
+    provider: &Provider,
+    providers: &[Provider],
+    facts: Option<&KeyFacts>,
+    usage: &[Usage],
+    verdict_words: String,
+    is_default: bool,
+) -> KeyCard {
     let service = Service::of(provider);
     let own = own_facts(provider, facts);
     let verdict = own.and_then(|facts| facts.verdict);
+    let name = naming::key_name(provider, providers);
+    let named = naming::is_named(provider);
     let place = match service {
         Service::ClaudeCode => words::place_claude_code(),
         Service::Local => words::place_local(on_this_pc(&provider.base_url)),
+        _ if named && Service::KEYED.contains(&service) => {
+            words::service_and_key(&naming::default_name(service), &tail_of(provider))
+        }
         _ => words::key_ending(&tail_of(provider)),
     };
     let status_tone = if matches!(verdict, Some(Verdict::NotAccepted | Verdict::NoCredit | Verdict::SpendLimit)) {
@@ -800,7 +1196,7 @@ fn card_of(provider: &Provider, facts: Option<&KeyFacts>, usage: &[Usage], verdi
     KeyCard {
         provider_id: provider.id.clone(),
         service,
-        name: if provider.name.trim().is_empty() { service.name().to_string() } else { provider.name.clone() },
+        name: name.title,
         place,
         status: words::status(verdict),
         status_tone,
@@ -811,6 +1207,8 @@ fn card_of(provider: &Provider, facts: Option<&KeyFacts>, usage: &[Usage], verdi
         notice: retired.then(words::default_retired_notice),
         offers,
         effort,
+        label: name.label,
+        nameable: named || name.qualifier.is_some(),
     }
 }
 
@@ -832,6 +1230,8 @@ pub async fn check_again(core: &'static Core, provider_id: &str) -> KeyCard {
             notice: None,
             offers: Vec::new(),
             effort: None,
+            label: String::new(),
+            nameable: false,
         };
     };
     let service = Service::of(&held);
@@ -840,22 +1240,11 @@ pub async fn check_again(core: &'static Core, provider_id: &str) -> KeyCard {
         probe.base_url = core.catalogs.base_url(service);
     }
     let checked = listed(&probe, service).await;
-    let at = now();
-    let tail = tail_of(&held);
     let changed = core.keys.apply(&held.id, &fingerprint_of(&held), |facts| {
-        let before = facts.clone();
-        facts.tail = tail;
-        if !matches!(checked.verdict, Verdict::Unreachable | Verdict::Unexpected | Verdict::NotActiveYet)
-            && facts.verdict != Some(checked.verdict)
-        {
-            facts.verdict = Some(checked.verdict);
-            facts.verdict_at = at;
-        }
-        if let Some(listing) = &checked.listing {
-            facts.listing = Some(listing.clone());
-        }
+        let updated = learn_check(facts, &checked, tail_of(&held), now());
+        let cleared = !facts.effort_refused.is_empty();
         facts.effort_refused.clear();
-        *facts != before
+        updated || cleared
     });
     if changed {
         core.catalogs.publish(core);
@@ -865,7 +1254,7 @@ pub async fn check_again(core: &'static Core, provider_id: &str) -> KeyCard {
         verdict => refused_words(service, verdict, checked.refusal.as_ref()),
     };
     let is_default = chosen(&ai).is_some_and(|default| default.id == held.id);
-    card_of(&held, core.keys.get(&held.id).as_ref(), &usage, said, is_default)
+    card_of(&held, &ai.providers, core.keys.get(&held.id).as_ref(), &usage, said, is_default)
 }
 
 /// Every key's card, in the order they were added.
@@ -878,7 +1267,7 @@ pub async fn cards(core: &'static Core) -> Vec<KeyCard> {
         .iter()
         .map(|provider| {
             let is_default = default_id.as_deref() == Some(provider.id.as_str());
-            card_of(provider, facts.get(&provider.id), &usage, String::new(), is_default)
+            card_of(provider, &ai.providers, facts.get(&provider.id), &usage, String::new(), is_default)
         })
         .collect()
 }
@@ -896,11 +1285,13 @@ pub async fn choices(core: &'static Core, conversation: Option<String>) -> Choic
         return Choices { footer, empty: Some(words::add_key_to_start()), ..Choices::default() };
     }
 
+    let mut names = naming::key_names(&ai.providers);
     let groups: Vec<ChoiceGroup> = ai
         .providers
         .iter()
         .map(|provider| {
             let held = facts.get(&provider.id);
+            let name = names.remove(&provider.id).unwrap_or_else(|| naming::key_name(provider, &ai.providers));
             let new_chats_use_it = provider.id == ai.provider;
             let offers = listing_for(provider, held)
                 .map(|listing| offers_for(provider, held, &listing, &usage))
@@ -914,10 +1305,12 @@ pub async fn choices(core: &'static Core, conversation: Option<String>) -> Choic
                 .collect();
             ChoiceGroup {
                 provider_id: provider.id.clone(),
-                name: if provider.name.trim().is_empty() { Service::of(provider).name().to_string() } else { provider.name.clone() },
+                name: name.title,
                 tail: if Service::of(provider).takes_key() { tail_of(provider) } else { String::new() },
                 status: words::status(own_facts(provider, held).and_then(|facts| facts.verdict)),
                 offers,
+                label: name.label,
+                key: name.key,
             }
         })
         .collect();
@@ -934,7 +1327,7 @@ pub async fn choices(core: &'static Core, conversation: Option<String>) -> Choic
             let group = groups.iter().find(|group| group.provider_id == answerer.provider)?;
             let key = model_key(&answerer.model);
             let offer = group.offers.iter().find(|offer| model_key(&offer.id) == key)?;
-            Some(Choice { provider_id: answerer.provider.clone(), offer: offer.clone() })
+            Some(Choice { provider_id: answerer.provider.clone(), offer: offer.clone(), key: group.key.clone() })
         })
         .collect();
 
@@ -1014,4 +1407,23 @@ pub fn surface_opened(core: &'static Core, surface: Surface) {
 /// Supersedes every key check still waiting.
 pub fn cancel(core: &'static Core) {
     core.catalogs.cancel_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn used(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|id| (*id).to_string()).collect()
+    }
+
+    #[test]
+    fn ids_are_minted_once() {
+        const NOW: i64 = 1_797_400_000;
+        assert_eq!(mint_id(Service::Google, &used(&[]), NOW, true), "google");
+        assert_eq!(mint_id(Service::Google, &used(&["google"]), NOW, true), "google-1797400000");
+        assert_eq!(mint_id(Service::Google, &used(&["google", "google-1797400000"]), NOW, true), "google-1797400001");
+        assert_eq!(mint_id(Service::Google, &used(&[]), NOW, false), "google-1797400000", "a key beside another is never bare");
+        assert_eq!(mint_id(Service::Custom, &used(&["custom-5"]), 5, true), "custom-6");
+    }
 }

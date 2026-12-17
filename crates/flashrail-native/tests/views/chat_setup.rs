@@ -7,7 +7,7 @@ use flashrail_core::ai::approval::Asking;
 use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::{
     words, Access, ChoiceGroup, Choices, EffortBand, EffortLevel, Fix, FixAction, Group, Health,
-    KeyCheck, ModelOffer, PlanChoice, Service, Spending, Standing, Tone, Verdict, Who,
+    KeyButton, KeyCheck, ModelOffer, PlanChoice, Service, Spending, Standing, Tone, Verdict, Who,
 };
 use flashrail_core::ai::chat::{
     AiDone, AiNoted, AiSaid, AiThought, AiTurn, Finished, Noted, Spent, Summary, Thought, Turn,
@@ -81,6 +81,7 @@ fn who(standing: Standing) -> Who {
         local: false,
         effort: String::new(),
         band: None,
+        key: String::new(),
     }
 }
 
@@ -126,6 +127,8 @@ fn choices(offers: Vec<ModelOffer>) -> Choices {
             tail: "x7Qa".into(),
             status: "Works".into(),
             offers,
+            label: String::new(),
+            key: String::new(),
         }],
         footer: words::footer_this_chat(),
         empty: None,
@@ -440,7 +443,7 @@ fn add_this_key_takes_only_the_key_out_of_the_composer(cx: &mut TestAppContext) 
     click(vcx, "ask-banner-btn-0");
     assert!(fake
         .calls()
-        .contains(&AskCall::AddKey(key.clone(), Some(Service::Google), false)));
+        .contains(&AskCall::AddKey(key.clone(), Some(Service::Google))));
     assert_eq!(composer_text(&view, vcx), "my key is");
     assert_eq!(banner_words(&view, vcx).as_deref(), Some("Google accepted this key."));
     assert!(sent(&fake).is_empty());
@@ -3236,4 +3239,364 @@ fn again_action_hidden_when_last_turn_is_user_or_chat_is_blocked(cx: &mut TestAp
         blocked_vcx.debug_bounds("ask-turn-again-1").is_none(),
         "Again must not show on a blocked chat"
     );
+}
+
+const LONG_MODEL: &str = "Gemini 3.8 Flash Thinking Experimental Preview With A Very Long Name";
+const TAIL_KEY: &str = "key ending x7Qa";
+
+fn keyed(id: &str, age: i64, open: bool, model_name: &str, key: &str) -> Summary {
+    let mut row = chat(id, age, open, works());
+    if let Some(who) = row.who.as_mut() {
+        who.model_name = model_name.into();
+        who.line = model_name.into();
+        who.key = key.into();
+    }
+    row
+}
+
+fn bounds(vcx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<gpui::Pixels> {
+    vcx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+}
+
+fn use_for_new_chats() -> KeyButton {
+    KeyButton::UseForNewChats {
+        provider_id: "google-2".into(),
+        model: "m-b".into(),
+        name: words::this_key(),
+        model_name: "Model B".into(),
+    }
+}
+
+fn replace_instead() -> KeyButton {
+    KeyButton::ReplaceInstead {
+        provider_id: "google-2".into(),
+        old_id: "google".into(),
+        old: TAIL_KEY.into(),
+    }
+}
+
+fn beside_check(buttons: Vec<KeyButton>) -> KeyCheck {
+    KeyCheck {
+        service: Some(Service::Google),
+        verdict: Verdict::Accepted,
+        words: words::beside(Service::Google, "your key ending x7Qa"),
+        saved: true,
+        provider_id: Some("google-2".into()),
+        tail: "B2c3".into(),
+        offers: vec![offer("m-a", "Model A", true), offer("m-b", "Model B", true)],
+        buttons,
+    }
+}
+
+fn paste_and_add(view: &Entity<AskView>, vcx: &mut VisualTestContext) {
+    compose(view, vcx, &google_key('y'));
+    press(vcx, "enter");
+    click(vcx, "ask-banner-btn-0");
+}
+
+fn preferences_with(ids: &[&str]) -> flashrail_core::preferences::Preferences {
+    let google = flashrail_core::ai::provider::KNOWN
+        .iter()
+        .find(|known| known.id == "google")
+        .expect("the Google preset")
+        .provider();
+    let mut prefs = flashrail_core::preferences::Preferences::default();
+    prefs.ai.providers = ids
+        .iter()
+        .map(|id| {
+            let mut provider = google.clone();
+            provider.id = id.to_string();
+            provider
+        })
+        .collect();
+    prefs
+}
+
+/// The capsule and the rail draw the key after the model; a long model gives way and the key
+/// stays whole; the chip names the model alone; at the window's least size with the rail open,
+/// the send button stays inside the composer.
+#[gpui::test]
+fn the_capsule_and_rail_name_the_key(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![
+            keyed("c1", 10, true, "Model A", TAIL_KEY),
+            keyed("c2", 20, false, LONG_MODEL, TAIL_KEY),
+        ];
+        *fake.turns.lock().unwrap() = spoken();
+    });
+    assert_eq!(view.read_with(vcx, |v, _| v.whom()), "Model A", "the chip names the model alone");
+    let whole = bounds(vcx, "ask-who-key");
+    let model = bounds(vcx, "ask-who-model");
+    assert!(whole.left() >= model.right() - px_half(), "the key sits after the model");
+
+    let short_key = bounds(vcx, "ask-conv-key-c1");
+    let long_key = bounds(vcx, "ask-conv-key-c2");
+    let long_row = bounds(vcx, "ask-conv-c2");
+    assert!(
+        (f32::from(long_key.size.width) - f32::from(short_key.size.width)).abs() <= 0.5,
+        "the rail's key gave way beside a long model: {long_key:?} against {short_key:?}"
+    );
+    assert!(long_key.right() <= long_row.right(), "the rail's key runs past its row");
+
+    *fake.conversations.lock().unwrap() = vec![
+        keyed("c1", 10, true, LONG_MODEL, TAIL_KEY),
+        keyed("c2", 20, false, LONG_MODEL, TAIL_KEY),
+    ];
+    changes(&view, vcx, Vec::new(), true);
+    let capsule = bounds(vcx, "ask-who");
+    let key = bounds(vcx, "ask-who-key");
+    let model = bounds(vcx, "ask-who-model");
+    assert!(
+        (f32::from(key.size.width) - f32::from(whole.size.width)).abs() <= 0.5,
+        "the capsule's key gave way beside a long model: {key:?} against {whole:?}"
+    );
+    assert!(key.left() >= model.right() - px_half(), "the key sits after the model");
+    assert!(key.right() <= capsule.right(), "the key runs past the capsule: {key:?} in {capsule:?}");
+    assert_eq!(view.read_with(vcx, |v, _| v.whom()), LONG_MODEL);
+
+    vcx.simulate_resize(gpui::size(gpui::px(560.), gpui::px(440.)));
+    drawn(vcx);
+    assert!(view.read_with(vcx, |v, _| v.sidebar_open));
+    let composer = bounds(vcx, "ask-composer");
+    let send = bounds(vcx, "ask-send-btn");
+    assert!(
+        send.left() >= composer.left()
+            && send.right() <= composer.right()
+            && send.top() >= composer.top()
+            && send.bottom() <= composer.bottom(),
+        "the send button lies outside the composer: {send:?} in {composer:?}"
+    );
+}
+
+fn px_half() -> gpui::Pixels {
+    gpui::px(0.5)
+}
+
+/// A key pasted beside the first offers to continue this chat with it: that chat alone moves,
+/// on its own model when the new key offers it, else on the suggestion; a limited default does
+/// not take its place; Done closes.
+#[gpui::test]
+fn a_pasted_second_key_continues_this_chat(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        one_open_chat(fake, works());
+        fake.ready.lock().unwrap().standing = Some(standing(Health::DailyLimit, false, fixes()));
+        *fake.key_check.lock().unwrap() = beside_check(vec![
+            use_for_new_chats(),
+            KeyButton::NameKey {
+                provider_id: "google-2".into(),
+            },
+        ]);
+    });
+    paste_and_add(&view, vcx);
+    assert_eq!(
+        banner_words(&view, vcx),
+        Some(words::beside(Service::Google, "your key ending x7Qa"))
+    );
+    assert_eq!(
+        banner_labels(&view, vcx),
+        [words::continue_this_chat(&words::this_key()), "Done".to_string()]
+    );
+    click(vcx, "ask-banner-btn-0");
+    assert!(
+        fake.calls()
+            .contains(&AskCall::Fix("c1".into(), "google-2".into(), "m-a".into())),
+        "{:?}",
+        fake.calls()
+    );
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::SetDefault(..) | AskCall::Switch(..))));
+    assert_eq!(banner_words(&view, vcx), Some(words::this_chat_uses_this_key()));
+    vcx.executor().advance_clock(Duration::from_secs(7));
+    vcx.run_until_parked();
+    assert_eq!(banner_words(&view, vcx), None);
+
+    let mut elsewhere = chat("c1", 10, true, works());
+    if let Some(who) = elsewhere.who.as_mut() {
+        who.model = "m-z".into();
+        who.model_name = "Model Z".into();
+    }
+    *fake.conversations.lock().unwrap() = vec![elsewhere];
+    changes(&view, vcx, Vec::new(), true);
+    paste_and_add(&view, vcx);
+    assert_eq!(
+        banner_labels(&view, vcx),
+        [
+            words::continue_this_chat(&format!("Model B on {}", words::this_key())),
+            "Done".to_string()
+        ]
+    );
+    click(vcx, "ask-banner-btn-1");
+    assert_eq!(banner_words(&view, vcx), None, "Done closes the banner");
+    let fixes = fake
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, AskCall::Fix(..)))
+        .count();
+    assert_eq!(fixes, 1);
+}
+
+/// Replace ... instead arms in place, keeping its width and the keyboard; it lets go after four
+/// seconds, and a second press replaces and shows what the core said.
+#[gpui::test]
+fn replace_instead_arms_in_place(cx: &mut TestAppContext) {
+    let replaced = words::replaced("your key ending x7Qa");
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.key_check.lock().unwrap() = beside_check(vec![use_for_new_chats(), replace_instead()]);
+        *fake.replace_answer.lock().unwrap() = Ok(replaced.clone());
+    });
+    paste_and_add(&view, vcx);
+    let rest = words::key_button(&replace_instead());
+    assert_eq!(
+        banner_labels(&view, vcx),
+        [words::key_button(&use_for_new_chats()), "Done".to_string(), rest.clone()]
+    );
+    let before = bounds(vcx, "ask-banner-btn-2");
+    click(vcx, "ask-banner-btn-2");
+    assert_eq!(banner_labels(&view, vcx)[2], words::confirm_replace(TAIL_KEY));
+    let armed = bounds(vcx, "ask-banner-btn-2");
+    assert!(
+        (f32::from(armed.left()) - f32::from(before.left())).abs() <= 0.5
+            && (f32::from(armed.size.width) - f32::from(before.size.width)).abs() <= 0.5,
+        "the armed button moved: {armed:?} from {before:?}"
+    );
+    assert_eq!(banner_focus(&view, vcx), Some(2), "arming keeps the keyboard on the button");
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::ReplaceKey(..))));
+
+    vcx.executor().advance_clock(Duration::from_secs(5));
+    vcx.run_until_parked();
+    drawn(vcx);
+    assert_eq!(banner_labels(&view, vcx)[2], rest, "an armed Replace lets go");
+
+    click(vcx, "ask-banner-btn-2");
+    click(vcx, "ask-banner-btn-2");
+    assert!(fake
+        .calls()
+        .contains(&AskCall::ReplaceKey("google-2".into(), "google".into())));
+    assert_eq!(banner_words(&view, vcx), Some(replaced));
+    assert!(banner_labels(&view, vcx).is_empty());
+    vcx.executor().advance_clock(Duration::from_secs(7));
+    vcx.run_until_parked();
+    assert_eq!(banner_words(&view, vcx), None);
+
+    *fake.replace_answer.lock().unwrap() = Err(words::cant_replace_answered());
+    paste_and_add(&view, vcx);
+    click(vcx, "ask-banner-btn-2");
+    click(vcx, "ask-banner-btn-2");
+    assert_eq!(banner_words(&view, vcx), Some(words::cant_replace_answered()));
+    assert_eq!(banner_labels(&view, vcx), ["Done".to_string()]);
+    vcx.executor().advance_clock(Duration::from_secs(7));
+    vcx.run_until_parked();
+    assert_eq!(
+        banner_words(&view, vcx),
+        Some(words::cant_replace_answered()),
+        "a refused Replace stays up until Done"
+    );
+    click(vcx, "ask-banner-btn-0");
+    assert_eq!(banner_words(&view, vcx), None);
+}
+
+fn key_group(provider_id: &str, name: &str, label: &str, tail: &str, key: &str) -> ChoiceGroup {
+    ChoiceGroup {
+        provider_id: provider_id.into(),
+        name: name.into(),
+        tail: tail.into(),
+        status: "Works".into(),
+        offers: vec![
+            offer("gemini-flash", "Gemini Flash", true),
+            offer("gemini-pro", "Gemini Pro", true),
+            offer("gemma-27b", "Gemma 27B", true),
+            offer("gemma-12b", "Gemma 12B", true),
+            offer("gemma-4b", "Gemma 4B", true),
+            offer("gemma-1b", "Gemma 1B", true),
+        ],
+        label: label.into(),
+        key: key.into(),
+    }
+}
+
+/// The picker's search finds a key by the name it was given or by its last four characters,
+/// showing every model of that key; the service's name alone shows only the models it names.
+#[gpui::test]
+fn the_picker_finds_a_key_by_its_name(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(cx, |fake| {
+        *fake.choices.lock().unwrap() = Choices {
+            recent: Vec::new(),
+            groups: vec![
+                key_group("google", "Google Gemini", "", "x7Qa", TAIL_KEY),
+                key_group("google-2", "Work", "Work", "B2c3", "Work"),
+            ],
+            footer: words::footer_this_chat(),
+            empty: None,
+            effort: None,
+        };
+    });
+    press(vcx, "ctrl-m");
+    assert!(view.read_with(vcx, |v, _| v.picker_searches()));
+    let found = |view: &Entity<AskView>, vcx: &mut VisualTestContext, text: &str| {
+        vcx.update(|window, cx| view.update(cx, |v, cx| v.search_picker(text, window, cx)));
+        vcx.run_until_parked();
+        view.read_with(vcx, |v, _| {
+            v.picker_rows()
+                .0
+                .into_iter()
+                .map(|row| (row.provider_id, row.key))
+                .collect::<Vec<_>>()
+        })
+    };
+    let work = found(&view, vcx, "work");
+    assert_eq!(work.len(), 6, "{work:?}");
+    assert!(work.iter().all(|(id, key)| id == "google-2" && key == "Work"));
+    let tail = found(&view, vcx, "X7QA");
+    assert_eq!(tail.len(), 6, "{tail:?}");
+    assert!(tail.iter().all(|(id, key)| id == "google" && key == TAIL_KEY));
+    assert!(found(&view, vcx, "x7").is_empty(), "part of a tail finds nothing");
+    assert_eq!(found(&view, vcx, "gemini").len(), 4, "the service's name showed every row");
+}
+
+/// A kept banner whose key Settings removed goes away when the keys change.
+#[gpui::test]
+fn a_kept_banner_follows_its_key(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(cx, |fake| {
+        *fake.key_check.lock().unwrap() = beside_check(vec![use_for_new_chats(), replace_instead()]);
+    });
+    paste_and_add(&view, vcx);
+    let keys_now = |view: &Entity<AskView>, vcx: &mut VisualTestContext, ids: &[&str]| {
+        let prefs = preferences_with(ids);
+        vcx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.apply_changes(
+                    AskChanges {
+                        stream: Vec::new(),
+                        preferences: Some(prefs),
+                        system_settings: None,
+                        catalog: Some(2),
+                    },
+                    cx,
+                )
+            })
+        });
+        vcx.run_until_parked();
+        drawn(vcx);
+    };
+    keys_now(&view, vcx, &["google", "google-2"]);
+    assert_eq!(
+        banner_words(&view, vcx),
+        Some(words::beside(Service::Google, "your key ending x7Qa")),
+        "the banner went while its key is still there"
+    );
+    assert_eq!(banner_labels(&view, vcx).len(), 3);
+    keys_now(&view, vcx, &["google-2"]);
+    assert_eq!(
+        banner_labels(&view, vcx),
+        [words::key_button(&use_for_new_chats()), "Done".to_string()],
+        "Replace instead leaves when the old key it names is removed"
+    );
+    keys_now(&view, vcx, &["google"]);
+    assert_eq!(banner_words(&view, vcx), None, "the banner stayed after its key was removed");
 }

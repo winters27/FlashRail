@@ -408,6 +408,29 @@ pub fn answering(times: usize, answer: String) -> (u16, std::thread::JoinHandle<
 ///
 /// Gives up on a request that has not come within [`HOST_WAIT`], as [`serving`] does.
 pub fn answering_each(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    serve_each(answers, None)
+}
+
+/// Answers as [`answering_each`] does, except request `hold_at` (counted from 0): `arrived` hears
+/// when it has come, and it is answered only once `release` is sent on or dropped.
+pub fn answering_held(
+    answers: Vec<String>,
+    hold_at: usize,
+) -> (
+    u16,
+    std::thread::JoinHandle<Vec<String>>,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (arrived_tx, arrived) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let (port, serving) = serve_each(answers, Some((hold_at, arrived_tx, release_rx)));
+    (port, serving, arrived, release)
+}
+
+type Hold = (usize, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
+fn serve_each(answers: Vec<String>, hold: Option<Hold>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
     use std::io::{Read, Write};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
@@ -415,7 +438,7 @@ pub fn answering_each(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec
     let port = listener.local_addr().expect("its port").port();
     let serving = std::thread::spawn(move || {
         let mut asked = Vec::new();
-        for answer in answers {
+        for (at, answer) in answers.into_iter().enumerate() {
             let deadline = std::time::Instant::now() + HOST_WAIT;
             let mut stream = loop {
                 match listener.accept() {
@@ -448,6 +471,12 @@ pub fn answering_each(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec
                 }
                 if read == 0 {
                     break;
+                }
+            }
+            if let Some((hold_at, arrived, release)) = &hold {
+                if *hold_at == at {
+                    let _ = arrived.send(());
+                    let _ = release.recv();
                 }
             }
             stream.write_all(answer.as_bytes()).expect("the answer is written");

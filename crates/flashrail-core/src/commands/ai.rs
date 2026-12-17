@@ -3,7 +3,7 @@
 use crate::ai::catalog::effort::{self, Effort};
 use crate::ai::catalog::health::{self, HealthInputs};
 use crate::ai::catalog::{
-    keys, plans, recognize, words, Choices, KeyCard, KeyCheck, KeyFacts, PlanChoice, Service, ServiceSpend, Spending,
+    keys, naming, plans, recognize, words, Choices, KeyCard, KeyCheck, KeyFacts, PlanChoice, Service, ServiceSpend, Spending,
     Standing, Surface,
 };
 use crate::ai::approval::StopReason;
@@ -84,6 +84,9 @@ pub struct Ready {
     pub standing: Option<Standing>,
     /// The word for the level new chats send, "" when the model has no known levels.
     pub effort: String,
+    /// Which key answers new chats when another key of its service is configured: "Work",
+    /// "key ending x7Qa"; "" otherwise.
+    pub key: String,
 }
 
 /// The rate a provider is billed at, when it is billed by the token.
@@ -135,6 +138,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
     let model = model_shown(&settings, &facts, &chosen);
     let levels = effort::levels_here(&chosen, &chosen.model, facts.get(&chosen.id));
     let effort = effort::shown(levels.as_ref(), chosen.effort).map(words::effort_word).unwrap_or_default();
+    let key = naming::key_name(&chosen, &settings.providers).key;
 
     // A provider missing the one thing it needs is not ready, and saying which
     // thing beats a request that fails with somebody else's error message.
@@ -149,6 +153,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
             why_not: missing,
             standing: Some(standing),
             effort,
+            key,
         });
     }
 
@@ -163,6 +168,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
             why_not: standing.sentence.clone(),
             standing: Some(standing),
             effort,
+            key,
         });
     }
 
@@ -176,6 +182,7 @@ pub async fn ai_ready(core: &'static Core) -> Result<Ready, String> {
         why_not: String::new(),
         standing: Some(standing),
         effort,
+        key,
     })
 }
 
@@ -246,6 +253,7 @@ pub fn ai_usage(core: &'static Core) -> Vec<crate::ai::ledger::Usage> {
 pub fn ai_usage_reset(core: &'static Core, provider: String) -> Vec<crate::ai::ledger::Usage> {
     core.ledger.forget(&provider);
     core.ledger.save(core);
+    core.catalogs.publish(core);
     core.ledger.report(crate::dates::today())
 }
 
@@ -962,12 +970,23 @@ pub async fn ai_resume(core: &'static Core, id: String) -> Result<Vec<Turn>, Str
     Ok(turns)
 }
 
-/// Checks a pasted key and saves it when its service accepts it.
-pub async fn ai_add_key(core: &'static Core, text: String, service: Option<Service>, replace: bool) -> KeyCheck {
-    keys::add_key(core, text, service, replace).await
+/// Checks a pasted key and saves it when its service accepts it: as the service's first key, in
+/// place of its only key when that key is refused now, else beside the keys already held.
+pub async fn ai_add_key(core: &'static Core, text: String, service: Option<Service>) -> KeyCheck {
+    keys::add_key(core, text, service).await
 }
 
-/// Checks and saves each key in a paste of several, never replacing a key already held.
+/// Names a key, or with an empty name gives it back its service's name; answers what to say.
+pub async fn ai_rename_key(core: &'static Core, provider_id: String, name: String) -> Result<String, String> {
+    keys::rename(core, &provider_id, &name).await
+}
+
+/// Moves a key just added into another key's place; answers what to say.
+pub async fn ai_replace_key(core: &'static Core, new_id: String, old_id: String) -> Result<String, String> {
+    keys::replace_with(core, &new_id, &old_id).await
+}
+
+/// Checks and saves each key in a paste of several, each placed as `ai_add_key` places it.
 pub async fn ai_add_keys(core: &'static Core, text: String) -> Vec<KeyCheck> {
     keys::add_keys(core, text).await
 }
@@ -997,8 +1016,8 @@ pub async fn ai_remove_key(core: &'static Core, provider_id: String) -> Result<S
     keys::remove_key(core, &provider_id).await
 }
 
-/// The model new chats and Quick AI use.
-pub async fn ai_set_default(core: &'static Core, provider_id: String, model: String) -> Result<(), String> {
+/// The model new chats and Quick AI use; answers "New chats now use <model>."
+pub async fn ai_set_default(core: &'static Core, provider_id: String, model: String) -> Result<String, String> {
     keys::set_default(core, &provider_id, &model).await
 }
 
@@ -1107,57 +1126,64 @@ async fn switch_answerer(
     Ok(summaries_with_who(core).await)
 }
 
-/// What AI Chat has cost this calendar month and in all, by service.
-pub fn ai_spending(core: &'static Core) -> Spending {
+/// What AI Chat has cost this calendar month and in all, by key, each key's answers priced on
+/// that key's own plan. The accounts of keys no longer configured share one row per service.
+pub async fn ai_spending(core: &'static Core) -> Spending {
     let today = crate::dates::today();
     let report = core.ledger.report(today);
-    let providers = core.prefs.inner.try_lock().map(|prefs| prefs.ai.providers.clone()).unwrap_or_default();
-    let plan = keys::google_plan(core, &providers);
+    let providers = core.prefs.inner.lock().await.ai.providers.clone();
+    let facts = core.keys.all();
+    let names = naming::key_names(&providers);
     let mut this_month = Spent::default();
     let mut all_time = Spent::default();
+    let mut by_service: Vec<ServiceSpend> = Vec::new();
+    let mut removed: Vec<(String, usize, Spent)> = Vec::new();
     for usage in &report {
-        this_month.merge(&usage.month_to_date.spent);
-        all_time.merge(&usage.all.spent);
+        let plan = keys::plan_of(&providers, &facts, &usage.provider);
+        let month = words::settled(&usage.month_to_date.spent, plan);
+        this_month.merge(&month);
+        all_time.merge(&words::settled(&usage.all.spent, plan));
+        if let Some(name) = names.get(&usage.provider) {
+            by_service.push(ServiceSpend {
+                provider_id: usage.provider.clone(),
+                name: name.full.clone(),
+                this_month: words::spent_on(&month, PlanChoice::Unknown),
+                answers_this_month: month.answers,
+                also: Vec::new(),
+            });
+            continue;
+        }
+        let service = naming::name_of_id(&usage.provider);
+        match removed.iter_mut().find(|(held, _, _)| *held == service) {
+            Some((_, row, spent)) => {
+                spent.merge(&month);
+                by_service[*row].also.push(usage.provider.clone());
+            }
+            None => {
+                removed.push((service, by_service.len(), month));
+                by_service.push(ServiceSpend {
+                    provider_id: usage.provider.clone(),
+                    name: String::new(),
+                    this_month: Default::default(),
+                    answers_this_month: 0,
+                    also: Vec::new(),
+                });
+            }
+        }
     }
-    let by_service = report
-        .iter()
-        .map(|usage| ServiceSpend {
-            provider_id: usage.provider.clone(),
-            name: service_name(&providers, &usage.provider),
-            this_month: words::spent_on(&usage.month_to_date.spent, plan),
-            answers_this_month: usage.month_to_date.spent.answers,
-        })
-        .collect();
+    for (service, row, month) in &removed {
+        let row = &mut by_service[*row];
+        row.name = words::removed_keys(service, 1 + row.also.len());
+        row.this_month = words::spent_on(month, PlanChoice::Unknown);
+        row.answers_this_month = month.answers;
+    }
     Spending {
-        this_month: words::spent_on(&this_month, plan),
-        all_time: words::spent_on(&all_time, plan),
-        rail_foot: words::this_month_on(&this_month, plan),
+        this_month: words::spent_on(&this_month, PlanChoice::Unknown),
+        all_time: words::spent_on(&all_time, PlanChoice::Unknown),
+        rail_foot: words::this_month_on(&this_month, PlanChoice::Unknown),
         by_service,
         checked: words::checked(plans::oldest_checked(), today),
     }
-}
-
-fn service_name(providers: &[Provider], provider_id: &str) -> String {
-    let configured = providers
-        .iter()
-        .find(|held| held.id == provider_id)
-        .map(|held| held.name.trim())
-        .filter(|name| !name.is_empty());
-    if let Some(name) = configured {
-        return name.to_string();
-    }
-    [
-        Service::Google,
-        Service::OpenAi,
-        Service::Anthropic,
-        Service::Xai,
-        Service::OpenRouter,
-        Service::Local,
-        Service::ClaudeCode,
-    ]
-    .into_iter()
-    .find(|service| service.preset_id() == Some(provider_id))
-    .map_or_else(|| provider_id.to_string(), |service| service.name().to_string())
 }
 
 /// One model somebody can choose.

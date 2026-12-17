@@ -1861,6 +1861,35 @@ pub fn text_field(
         })
 }
 
+/// Inline text input well without its own error line, for callers that draw their error below
+/// another layout band (such as a key card's title row). `compact` matches `CONTROL_HEIGHT_COMPACT`
+/// so opening the field beside compact buttons does not shift the row.
+pub fn inline_text_field(
+    state: &Entity<InputState>,
+    compact: bool,
+    invalid: bool,
+    tokens: &SettingsTokens,
+) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .h(px(if compact { CONTROL_HEIGHT_COMPACT } else { CONTROL_HEIGHT }))
+        .px(px(9.0))
+        .rounded(px(CONTROL_RADIUS))
+        .bg(tokens.control_bg)
+        .border_1()
+        .border_color(if invalid {
+            tokens.danger_accent
+        } else {
+            tokens.control_border
+        })
+        .flex()
+        .items_center()
+        .text_size(px(12.5))
+        .text_color(tokens.text_primary)
+        .child(div().flex_1().min_w_0().child(Input::new(state)))
+}
+
 /// 8a. Formats a single Windows key token for display inside a keycap.
 ///
 /// Strictly Windows vocabulary (`Win`, `Ctrl`, `Alt`, `Shift`, `Enter`, `Esc`,
@@ -2393,6 +2422,27 @@ pub fn confirm_button(
     if kbd_focused {
         shadows.extend(focus_ring_shadows(tokens));
     }
+    let rest: SharedString = rest_label.into();
+    let armed_str: SharedString = armed_label.into();
+    let label = if armed && rest.len() > armed_str.len() {
+        div()
+            .relative()
+            .child(div().invisible().child(rest))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(armed_str),
+            )
+            .into_any_element()
+    } else if armed {
+        armed_str.into_any_element()
+    } else {
+        rest.into_any_element()
+    };
     div()
         .id(id)
         .h(px(CONTROL_HEIGHT_COMPACT))
@@ -2423,11 +2473,7 @@ pub fn confirm_button(
         .on_click(move |_: &ClickEvent, window, cx| {
             guard("settings confirm button click", || cb(window, cx))
         })
-        .child(if armed {
-            armed_label.into()
-        } else {
-            rest_label.into()
-        })
+        .child(label)
 }
 
 /// The side of a notice's glyph.
