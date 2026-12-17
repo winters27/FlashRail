@@ -557,7 +557,8 @@ pub fn builtins() -> Vec<CommandRecord> {
                 "search",
             ],
         ),
-        builtin(
+        marked(
+            "mark:widgets",
             "store-widgets",
             "extensions",
             "Widget Store",

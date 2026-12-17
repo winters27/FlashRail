@@ -7132,6 +7132,11 @@ pub fn popover_shadow(colours: &RowColours) -> Vec<BoxShadow> {
 /// Control Panel applets (`*.cpl`, `*.dll`) and letter-only settings use FlashRail's clean
 /// monochrome gear tile instead of low-res Win7 bitmaps (R1).
 fn row_icon(row: &Row) -> Icon {
+    match row.id.as_str() {
+        "flashrail:store" => return Icon::Tile("storefront".to_string()),
+        "flashrail:settings" => return Icon::Tile("sliders-horizontal".to_string()),
+        _ => {}
+    }
     if row.mode == "setting" {
         let target = row.target.trim();
         let native_windows_setting = target

@@ -282,11 +282,24 @@ impl Marks {
 
     /// Flashrail's mark `name` on its tile; a name the tables do not know is the bare slate tile.
     pub fn mark(&self, name: &str) -> Mark {
-        let hue = self.hues().get(name).copied().unwrap_or(Hue::Slate);
+        // Phosphor 2.1.1 (MIT) `sliders-horizontal` on a 256-unit box, for FlashRail Settings.
+        const SLIDERS_HORIZONTAL: &str = "M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Zm64-24A16,16,0,1,1,88,80,16,16,0,0,1,104,64ZM216,168H199a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16h97a32,32,0,0,0,62,0h17a8,8,0,0,0,0-16Zm-48,24a16,16,0,1,1,16-16A16,16,0,0,1,168,192Z";
+        let hue = self.hues().get(name).copied().unwrap_or(match name {
+            "storefront" => Hue::Indigo,
+            "sliders-horizontal" => Hue::Slate,
+            _ => Hue::Slate,
+        });
+        let path = self
+            .settings()
+            .get(name)
+            .copied()
+            .or_else(|| self.outlines().get(name).copied())
+            .or_else(|| (name == "sliders-horizontal").then_some(SLIDERS_HORIZONTAL))
+            .unwrap_or("");
         Mark {
             name: name.to_string(),
             hue,
-            path: self.settings().get(name).copied().unwrap_or(""),
+            path,
         }
     }
 
