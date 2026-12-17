@@ -1352,15 +1352,7 @@ pub async fn ask_finding_cli(
 
     let answer = match provider.wire {
         Wire::ClaudeCode => through_the_cli(core, locate, provider, question).await,
-        Wire::OpenAi => over_http(core, provider, &chat.context()).await,
-        // Anthropic's own format is not written yet. Saying so is better than
-        // sending it a request shaped for somebody else and reporting whatever
-        // it says about that.
-        Wire::Anthropic => Err(
-            "Flashrail cannot speak to that one yet. Reach Anthropic through Claude \
-             Code, or through a gateway that speaks the common format."
-                .to_string(),
-        ),
+        Wire::OpenAi | Wire::Anthropic => over_http(core, provider, &chat.context()).await,
     };
 
     match answer {
@@ -1377,7 +1369,7 @@ pub async fn ask_finding_cli(
             price(
                 &mut answer.finished,
                 &provider.model,
-                super::provider::is_on_this_network(&provider.base_url),
+                super::catalog::Service::of(provider) == super::catalog::Service::Local,
             );
             answer.finished.billed = billed_of(core, provider, &answer.finished.model);
 
@@ -1424,7 +1416,7 @@ pub async fn ask_finding_cli(
 /// question a launcher is asked has needed.
 const MOST_STEPS: usize = 6;
 
-/// Over HTTP, to anything speaking the common shape.
+/// Over HTTP, in whichever shape the provider speaks.
 ///
 /// A loop rather than one request, because a tool call is the model asking to
 /// be told something before it answers. Each round: ask, run whatever was
@@ -1443,7 +1435,6 @@ async fn over_http(
         .build()
         .map_err(|err| format!("could not prepare the request: {err}"))?;
 
-    let tools = super::tools::as_request();
     let mut conversation = messages.to_vec();
     let mut telling = Telling::default();
     let mut finished = Finished::default();
@@ -1479,7 +1470,7 @@ async fn over_http(
         finished.generating_ms += said.generating_ms;
     };
 
-    let local = super::provider::is_on_this_network(&provider.base_url);
+    let local = super::catalog::Service::of(provider) == super::catalog::Service::Local;
     let done = |telling: Telling, mut finished: Finished| {
         if !local && finished.cost.is_none() {
             if let Some(usage) = finished.usage {
@@ -1517,11 +1508,11 @@ async fn over_http(
 
     for step in 0..MOST_STEPS {
         let said = heard_back(
-            super::openai::ask_heard(
+            super::asking::ask_heard(
                 &client,
                 provider,
                 &conversation,
-                Some(&tools),
+                super::asking::Offer::Tools,
                 &give_up,
                 |piece| heard(&mut telling, piece),
             )
@@ -1546,7 +1537,7 @@ async fn over_http(
         // The turn back in full: what it said, then the calls it asked for.
         // Sending only the results earns a complaint about a tool message with
         // no call before it.
-        conversation.push(Message::calling(said.text.clone(), said.calls.clone()));
+        conversation.push(Message::calling(said.text.clone(), said.calls.clone()).replaying(said.replay.clone()));
 
         for call in &said.calls {
             let name = call.function.name.clone();
@@ -1575,7 +1566,7 @@ async fn over_http(
                 &mut telling,
                 Told::Used(Used {
                     id: call.id.clone(),
-                    ok: found.get("error").is_none(),
+                    ok: !super::tools::failed(&found),
                 }),
             );
 
@@ -1596,10 +1587,10 @@ async fn over_http(
         return Ok(done(telling, finished));
     }
 
-    // One more, with no tools, so a model that kept calling them still ends
-    // with words rather than with nothing.
+    // One more, whose answer must be words, so a model that kept calling tools
+    // still ends with words rather than with nothing.
     let said = heard_back(
-        super::openai::ask_heard(&client, provider, &conversation, None, &give_up, |piece| {
+        super::asking::ask_heard(&client, provider, &conversation, super::asking::Offer::Withheld, &give_up, |piece| {
             heard(&mut telling, piece)
         })
         .await,
@@ -2840,6 +2831,7 @@ mod tests {
                 tool_call_id: None,
                 attachments: Vec::new(),
                 parts: Vec::new(),
+                replay: Vec::new(),
             }
         }
 

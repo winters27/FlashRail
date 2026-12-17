@@ -352,6 +352,28 @@ pub fn as_mcp() -> Value {
     )
 }
 
+/// The same list, in the shape Anthropic's Messages API carries it: the name, the description,
+/// and the schema as `input_schema`.
+pub fn as_messages() -> Value {
+    Value::Array(
+        CATALOGUE
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema": (tool.schema)(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Whether a tool's answer is a failure: every tool fails by answering with an `error` field.
+pub fn failed(found: &Value) -> bool {
+    found.get("error").is_some()
+}
+
 /// Whether Flashrail knows this tool at all.
 ///
 /// A model will occasionally call something that is not here, usually a name
@@ -1251,10 +1273,20 @@ mod tests {
                 .map(|tool| tool["name"].as_str().unwrap_or_default().into())
                 .collect();
 
+            let over_messages: Vec<String> = as_messages().as_array().expect("the messages shape is a list").iter().map(|tool| tool["name"].as_str().unwrap_or_default().into()).collect();
+
             let named: Vec<String> = CATALOGUE.iter().map(|tool| tool.name.into()).collect();
 
             assert_eq!(over_http, named, "the request shape has drifted");
             assert_eq!(over_mcp, named, "the mcp shape has drifted");
+            assert_eq!(over_messages, named, "the messages shape has drifted");
+        }
+
+        #[test]
+        fn a_failure_is_an_error_field() {
+            assert!(failed(&json!({ "error": "no" })));
+            assert!(!failed(&json!({ "found": 0 })));
+            assert!(!failed(&Value::Null));
         }
 
         /// Same catalogue, same descriptions and same schemas. A tool
@@ -1264,6 +1296,7 @@ mod tests {
         fn both_transports_say_the_same_thing_about_each_tool() {
             let over_http = as_request();
             let over_mcp = as_mcp();
+            let over_messages = as_messages();
 
             for (at, tool) in CATALOGUE.iter().enumerate() {
                 let http = &over_http[at]["function"];
@@ -1271,6 +1304,8 @@ mod tests {
 
                 assert_eq!(http["description"], mcp["description"], "{}", tool.name);
                 assert_eq!(http["parameters"], mcp["inputSchema"], "{}", tool.name);
+                assert_eq!(over_messages[at]["description"], mcp["description"], "{}", tool.name);
+                assert_eq!(over_messages[at]["input_schema"], mcp["inputSchema"], "{}", tool.name);
             }
         }
 

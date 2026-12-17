@@ -16,13 +16,6 @@ use std::time::Duration;
 use super::openai::Message;
 use super::provider::{Provider, Wire};
 
-/// The sentence the chat uses for the wire nobody has written yet.
-///
-/// Kept in step with `chat.rs` by a test that reads it, so the two doors
-/// cannot describe the same shut door differently.
-pub(crate) const NOT_SPOKEN_YET: &str = "Flashrail cannot speak to that one yet. Reach Anthropic through Claude \
-     Code, or through a gateway that speaks the common format.";
-
 /// Asks once: `system` is the instruction, `user` is the text it applies to.
 ///
 /// The answer comes back whole and trimmed. An empty answer is a failure
@@ -36,14 +29,13 @@ pub async fn complete(
     user: &str,
 ) -> Result<String, String> {
     let answer = match provider.wire {
-        Wire::OpenAi => over_http(core, provider, system, user).await?,
+        Wire::OpenAi | Wire::Anthropic => over_http(core, provider, system, user).await?,
         Wire::ClaudeCode => {
             let binary = super::claude_code::locate().ok_or_else(|| {
                 "Claude Code is not installed, or not somewhere Flashrail can find it.".to_string()
             })?;
             through_the_cli(core, &binary, provider, system, user).await?
         }
-        Wire::Anthropic => return Err(NOT_SPOKEN_YET.to_string()),
     };
 
     let answer = answer.trim().to_string();
@@ -59,7 +51,7 @@ fn messages(system: &str, user: &str) -> Vec<Message> {
     vec![Message::system(system), Message::user(user)]
 }
 
-/// Over HTTP, to anything speaking the common shape.
+/// Over HTTP, in whichever shape the provider speaks.
 ///
 /// No tools, which is the whole difference from the chat's loop: a request
 /// with no tools cannot come back asking to read a file, so there is no loop
@@ -78,11 +70,11 @@ pub async fn over_http(
     let since = core.halt.mark();
     let give_up = || core.halt.stopped(since);
 
-    let said = super::openai::ask(
+    let said = super::asking::ask(
         &client,
         provider,
         &messages(system, user),
-        None,
+        super::asking::Offer::Nothing,
         &give_up,
         |_| {},
     )
@@ -218,8 +210,8 @@ mod tests {
         // test about tools for a reason that has nothing to do with tools.
         let source = include_str!("oneshot.rs").replace("\r\n", "\n");
         assert!(
-            source.contains("&messages(system, user),\n        None,"),
-            "the HTTP one-shot must pass None where the chat passes its tools"
+            source.contains("&messages(system, user),\n        super::asking::Offer::Nothing,"),
+            "the HTTP one-shot must offer nothing where the chat offers its tools"
         );
     }
 
@@ -241,19 +233,5 @@ mod tests {
 
         assert!(!args.iter().any(|arg| arg == "--resume"));
         assert!(!args.iter().any(|arg| arg == "--mcp-config"));
-    }
-
-    /// The chat and the one-shot refuse the same wire with the same words.
-    #[test]
-    fn the_unwritten_wire_is_refused_in_the_chats_own_words() {
-        let chat = include_str!("chat.rs");
-
-        for piece in [
-            "Flashrail cannot speak to that one yet",
-            "speaks the common format",
-        ] {
-            assert!(NOT_SPOKEN_YET.contains(piece));
-            assert!(chat.contains(piece), "chat.rs no longer says {piece:?}");
-        }
     }
 }

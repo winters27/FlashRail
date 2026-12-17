@@ -97,10 +97,7 @@ fn kind_of(provider: &Provider) -> String {
         return "cli".to_string();
     }
 
-    // Local means the machine answers, whoever owns it. The address rule
-    // already knows how to tell, and asking it here means one definition of
-    // "local" rather than two that drift.
-    if provider::is_on_this_network(&provider.base_url) {
+    if crate::ai::catalog::Service::of(provider) == crate::ai::catalog::Service::Local {
         return "local".to_string();
     }
 

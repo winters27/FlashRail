@@ -93,6 +93,10 @@ pub struct Message {
     /// with no parts, which draws as it always did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part>,
+    /// The blocks an Anthropic answer arrived as, kept only for the rest of its turn so the
+    /// next request can send them back unchanged. Never written to disk.
+    #[serde(skip)]
+    pub replay: Vec<serde_json::Value>,
 }
 
 /// One thing that happened on the way to an answer.
@@ -151,16 +155,7 @@ pub fn wire(message: &Message) -> serde_json::Value {
         out["tool_call_id"] = serde_json::Value::String(id.clone());
     }
 
-    // A text file has no content type anywhere, so it becomes part of what was
-    // said, named so the model knows where it came from.
-    let mut said = message.content.clone();
-
-    for file in message.attachments.iter().filter(|one| !one.is_image()) {
-        said.push_str(&format!(
-            "\n\n--- {} ---\n{}\n--- end of {} ---",
-            file.name, file.body, file.name
-        ));
-    }
+    let said = folded(message);
 
     let pictures: Vec<&Attached> = message
         .attachments
@@ -186,6 +181,16 @@ pub fn wire(message: &Message) -> serde_json::Value {
     out
 }
 
+/// What was said with every text file folded in beneath it, named so the model knows where each
+/// came from. A text file has no content type anywhere, so this is how every service is given one.
+pub fn folded(message: &Message) -> String {
+    let mut said = message.content.clone();
+    for file in message.attachments.iter().filter(|one| !one.is_image()) {
+        said.push_str(&format!("\n\n--- {} ---\n{}\n--- end of {} ---", file.name, file.body, file.name));
+    }
+    said
+}
+
 impl Message {
     fn plain(role: &str, content: impl Into<String>) -> Self {
         Self {
@@ -195,12 +200,19 @@ impl Message {
             tool_call_id: None,
             attachments: Vec::new(),
             parts: Vec::new(),
+            replay: Vec::new(),
         }
     }
 
     /// The same message, with how it came about.
     pub fn with_parts(mut self, parts: Vec<Part>) -> Self {
         self.parts = parts;
+        self
+    }
+
+    /// The same message, with the blocks its answer arrived as.
+    pub fn replaying(mut self, blocks: Vec<serde_json::Value>) -> Self {
+        self.replay = blocks;
         self
     }
 
@@ -237,6 +249,7 @@ impl Message {
             tool_call_id: None,
             attachments: Vec::new(),
             parts: Vec::new(),
+            replay: Vec::new(),
         }
     }
 
@@ -249,6 +262,7 @@ impl Message {
             tool_call_id: Some(id.into()),
             attachments: Vec::new(),
             parts: Vec::new(),
+            replay: Vec::new(),
         }
     }
 }
@@ -740,6 +754,9 @@ pub struct Said {
     /// Not an error. What arrived is still an answer and is still worth
     /// keeping: somebody who stops a reply has usually read enough of it.
     pub stopped: bool,
+    /// Every block of an Anthropic answer as it arrived, for the next request of the same turn.
+    /// Empty from every other service.
+    pub replay: Vec<serde_json::Value>,
 }
 
 /// Which models this service has.
@@ -1043,6 +1060,15 @@ mod tests {
 
     mod what_is_sent {
         use super::*;
+
+        #[test]
+        fn the_blocks_an_answer_arrived_as_are_never_saved() {
+            let kept = Message::assistant("hi").replaying(vec![serde_json::json!({ "type": "thinking", "signature": "sig" })]);
+            let saved = serde_json::to_string(&kept).expect("saved");
+            assert!(!saved.contains("sig") && !saved.contains("replay"), "{saved}");
+            let read: Message = serde_json::from_str(&saved).expect("read back");
+            assert!(read.replay.is_empty());
+        }
 
         #[test]
         fn the_model_and_the_conversation_go_in_it() {
