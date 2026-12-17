@@ -173,6 +173,7 @@ mod tests {
             base_url: base_url.to_string(),
             api_key: api_key.to_string(),
             model: String::new(),
+            effort: None,
         }
     }
 

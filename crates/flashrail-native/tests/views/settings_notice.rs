@@ -1,6 +1,6 @@
 //! A notice in Settings is a quiet well: a neutral surface of its own, a Phosphor glyph that says
 //! what kind of notice it is, and words in the theme's inks. No bar runs down its side and nothing
-//! in it is painted in a colour of its own, in the dark theme or the light one: the AI page's
+//! in it is painted in a colour of its own, in the dark theme or the light one: the Scripts page's
 //! note, the one band above a page that holds a failed save and the troubles with their ways to
 //! the page that fixes each, and the failed save the welcome shows.
 
@@ -31,8 +31,8 @@ struct Drawn {
     edge: Option<Hsla>,
 }
 
-/// The AI page in `theme_choice`, after a save that failed, with one trouble standing.
-fn the_ai_page_after_a_failed_save(cx: &mut TestAppContext, theme_choice: Theme) -> Page<'_> {
+/// The Scripts page in `theme_choice`, after a save that failed, with one trouble standing.
+fn the_scripts_page_after_a_failed_save(cx: &mut TestAppContext, theme_choice: Theme) -> Page<'_> {
     let brain = Arc::new(FakeSettingsBrain::new());
     brain.set_troubles(vec![Trouble {
         id: "dictation-hook".into(),
@@ -64,7 +64,7 @@ fn the_ai_page_after_a_failed_save(cx: &mut TestAppContext, theme_choice: Theme)
 
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.select_panel(PanelId::Ai, None, window, cx);
+            view.select_panel(PanelId::Scripts, None, window, cx);
             view.update_prefs(|p| p.general.notes = !p.general.notes, cx);
         })
     });
@@ -176,7 +176,7 @@ impl Page<'_> {
         let mut faults = self.faults(
             "settings-notice-info",
             "settings-notice-info-glyph",
-            "the AI page's note",
+            "the Scripts page's note",
         );
         faults.extend(self.faults(
             "settings-trouble",
@@ -224,7 +224,7 @@ fn chroma(colour: Hsla) -> f32 {
 fn a_notice_in_the_dark_theme_is_a_quiet_well_with_a_glyph_and_no_bar_down_its_side(
     cx: &mut TestAppContext,
 ) {
-    let mut page = the_ai_page_after_a_failed_save(cx, Theme::Spectral);
+    let mut page = the_scripts_page_after_a_failed_save(cx, Theme::Spectral);
     page.check_every_notice(Theme::Spectral);
 }
 
@@ -232,6 +232,6 @@ fn a_notice_in_the_dark_theme_is_a_quiet_well_with_a_glyph_and_no_bar_down_its_s
 fn a_notice_in_the_light_theme_is_a_quiet_well_with_a_glyph_and_no_bar_down_its_side(
     cx: &mut TestAppContext,
 ) {
-    let mut page = the_ai_page_after_a_failed_save(cx, Theme::FrostLight);
+    let mut page = the_scripts_page_after_a_failed_save(cx, Theme::FrostLight);
     page.check_every_notice(Theme::FrostLight);
 }

@@ -1297,8 +1297,8 @@ fn each_chat_keeps_the_key_it_started_with() {
     ai::ai_new(core);
     assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "two".into(), None)), Ok("bonjour".to_string()));
     let second = open_id(core);
-    ai::ai_resume(core, first.clone()).expect("resumed");
-    assert_eq!(block(core, ai::ai_follow_up(core, "three".into(), None)), Ok("bonjour".to_string()));
+    block(core, ai::ai_resume(core, first.clone())).expect("resumed");
+    assert_eq!(block(core, ai::ai_follow_up(core, ai::ai_turn_token(), first.clone(), "three".into(), None)), Ok("bonjour".to_string()));
 
     let asked = served.join().expect("served");
     assert!(asked[0].contains(&format!("Bearer {}", google_key('a'))), "{}", asked[0]);
