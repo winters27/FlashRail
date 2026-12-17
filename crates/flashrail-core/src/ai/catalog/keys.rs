@@ -899,7 +899,6 @@ pub async fn choices(core: &'static Core, conversation: Option<String>) -> Choic
     let facts = core.keys.all();
     let usage = core.ledger.report(crate::dates::today());
     let footer = match conversation.as_deref() {
-        Some(id) if core.chat.in_flight(id) => words::wait_to_switch(),
         Some(id) if core.chat.has_answers(id) => words::footer_this_chat(),
         _ => words::footer_new_chat(),
     };

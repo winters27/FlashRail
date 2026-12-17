@@ -29,7 +29,7 @@
 //! window appends it, so the first words are on screen while the rest is still
 //! being written.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -722,12 +722,14 @@ pub struct Chat {
     turns: Mutex<Turns>,
 }
 
-/// Which turn holds the gate, which wait for it, and which of those were stopped while waiting.
+const KEEP_CANCELLED: usize = 64;
+
+/// Which turn holds the gate, which wait for it, and which tokens were stopped before taking it.
 #[derive(Default)]
 struct Turns {
     running: Option<u64>,
     waiting: HashSet<u64>,
-    cancelled: HashSet<u64>,
+    cancelled: BTreeSet<u64>,
 }
 
 static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
@@ -1000,21 +1002,24 @@ impl Chat {
     /// The turn of `token` is over.
     pub(crate) fn turn_over(&self, token: u64) {
         let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        turns.cancelled.remove(&token);
         if turns.running == Some(token) {
             turns.running = None;
         }
     }
 
     /// Stops the turn of `token`: true when it is the one running, which `stop` is then called for
-    /// in the same step; a command still waiting with it gives up when it reaches the gate.
+    /// in the same step; otherwise remembered so a command with `token` gives up when it reaches
+    /// the gate.
     pub(crate) fn stop_turn(&self, token: u64, stop: impl FnOnce()) -> bool {
         let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
         if turns.running == Some(token) {
             stop();
             return true;
         }
-        if turns.waiting.contains(&token) {
-            turns.cancelled.insert(token);
+        turns.cancelled.insert(token);
+        while turns.cancelled.len() > KEEP_CANCELLED {
+            turns.cancelled.pop_first();
         }
         false
     }
@@ -1371,6 +1376,7 @@ impl Chat {
             }
             Redo::Edit { from_last, text } => {
                 let at = question_from_last(&open.messages, from_last)?;
+                let answered = open.messages[at + 1..].iter().any(|message| message.role == "assistant");
                 let kept: Vec<Attached> = open.messages[at]
                     .attachments
                     .iter()
@@ -1380,7 +1386,7 @@ impl Chat {
                 let message = Message::with(text.trim(), kept);
                 let mut context = open.messages[..at].to_vec();
                 context.push(message.clone());
-                Some((context, true, Replacing::Edit { from_last, message }))
+                Some((context, answered, Replacing::Edit { from_last, message }))
             }
         }
     }
@@ -1984,7 +1990,7 @@ async fn over_http(
     let tools = super::tools::as_request();
     let instructions = core.prefs.inner.lock().await.ai.instructions.clone();
     let mut conversation = messages.to_vec();
-    if !instructions.is_empty() {
+    if !instructions.trim().is_empty() {
         conversation.insert(0, Message::system(super::catalog::words::instructions_message(&instructions)));
     }
     let mut telling = Telling::default();
@@ -2047,10 +2053,12 @@ async fn over_http(
 
     let heard_back = |result: Result<super::openai::Said, super::openai::AskFailure>| match result {
         Ok(said) => {
-            let now = crate::state::now_seconds();
-            learn(core, provider, |facts, service, _| {
-                super::catalog::facts::learn_answer(facts, service, &provider.model, now)
-            });
+            if said.accepted {
+                let now = crate::state::now_seconds();
+                learn(core, provider, |facts, service, _| {
+                    super::catalog::facts::learn_answer(facts, service, &provider.model, now)
+                });
+            }
             Ok(said)
         }
         Err(super::openai::AskFailure::Refused(refused)) => {
@@ -2224,8 +2232,10 @@ impl Sending<'_> {
             (Err(AskFailure::Refused(refused)), Some(level)) if refused.status == 400 && !self.accepted_with_effort => {
                 match self.once(messages, tools, None, telling).await {
                     Ok(said) => {
-                        self.effort = None;
-                        self.level_refused(level).await;
+                        if said.accepted {
+                            self.effort = None;
+                            self.level_refused(level).await;
+                        }
                         said
                     }
                     Err(AskFailure::Refused(again)) if again.status == 400 => return Err(AskFailure::Refused(refused)),
@@ -2233,7 +2243,7 @@ impl Sending<'_> {
                 }
             }
             (Ok(said), sent) => {
-                self.accepted_with_effort |= sent.is_some();
+                self.accepted_with_effort |= sent.is_some() && said.accepted;
                 said
             }
             (failed, _) => return failed,

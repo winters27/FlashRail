@@ -4,20 +4,28 @@
 //! Every service is a stand-in on 127.0.0.1 that records each request's body; fake keys are built
 //! from repeated characters.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::recognize::fingerprint;
-use flashrail_core::ai::catalog::{Plan, PlanSource, Service, Surface};
+use flashrail_core::ai::catalog::{words, Plan, PlanSource, Service, Surface};
 use flashrail_core::ai::chat::{AiNoted, Chat};
 use flashrail_core::commands::ai;
 use flashrail_core::core::Core;
 use serde_json::{json, Value};
 
-use crate::support::{core_in, data_dir, json_ok, open_chat, recorded, refused, streamed, DataDir, QUIET_PREFS_JSON};
+use crate::support::{
+    core_in, data_dir, json_ok, open_chat, recorded, recorded_in_pieces, refused, streamed, DataDir, QUIET_PREFS_JSON,
+};
 
 fn block<T>(core: &'static Core, work: impl std::future::Future<Output = T>) -> T {
     core.threads.handle().block_on(work)
+}
+
+fn ran<T>(core: &'static Core, running: tokio::task::JoinHandle<Option<T>>) -> T {
+    block(core, running).expect("the work ran").expect("the core was not stopping")
 }
 
 fn google_key() -> String {
@@ -350,4 +358,165 @@ fn instructions_are_screened_and_cut() {
     let stored = block(core, ai::ai_set_instructions(core, long)).expect("stored");
     assert_eq!(stored.chars().count(), 2_000);
     assert_eq!(instructions(), stored);
+}
+
+/// Stopping while the effort-refusal retry is still waiting for a 2xx response never learns the
+/// level as refused, never clears the stored choice, and publishes no refusal note.
+#[test]
+fn stopping_during_effort_refusal_retry_does_not_learn_refusal() {
+    let retried = Arc::new(AtomicBool::new(false));
+    let on_retry = retried.clone();
+    let (port, _served) = recorded_in_pieces(2, move |index, _| match index {
+        0 => vec![(Duration::ZERO, refused(400, LEVEL_REFUSED))],
+        _ => {
+            on_retry.store(true, Ordering::SeqCst);
+            vec![(Duration::from_secs(3), streamed("late"))]
+        }
+    });
+    let (_temp, core) = quiet_core(google_at(port, "gemini-3.8-flash", Some("high")));
+    let (_heard, said) = notes(core);
+
+    let token = ai::ai_turn_token();
+    let asking = core.run(ai::ai_ask(core, token, "hello".into(), None));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !retried.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "the retry request never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    ai::ai_stop_turn(core, token);
+
+    assert_eq!(ran(core, asking), Ok(String::new()));
+    let refused_levels = core.keys.get("google").map(|facts| facts.effort_refused).unwrap_or_default();
+    assert!(refused_levels.is_empty(), "{refused_levels:?}");
+    assert_eq!(default_effort(core), Some(Effort::High));
+    assert!(said.try_iter().next().is_none(), "no refusal note should be emitted");
+}
+
+/// Whitespace-only instructions store empty and send no system message, even if whitespace was
+/// already present in preferences.
+#[test]
+fn whitespace_only_instructions_are_cleared_and_not_sent() {
+    let (port, served) = recorded(2, Duration::ZERO, |_, _| streamed("bonjour"));
+    let (_temp, core) = quiet_core(google_at(port, "gemini-3.8-flash", None));
+
+    let stored = block(core, ai::ai_set_instructions(core, "  \n\t ".into())).expect("cleared");
+    assert_eq!(stored, "");
+    assert_eq!(block(core, async { core.prefs.inner.lock().await.ai.instructions.clone() }), "");
+
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
+    block(core, async { core.prefs.inner.lock().await.ai.instructions = " \t\n ".to_string() });
+    assert_eq!(
+        block(core, ai::ai_follow_up(core, ai::ai_turn_token(), open_chat(core), "again".into(), None)),
+        Ok("bonjour".to_string())
+    );
+
+    let bodies = served.join().expect("served");
+    assert_eq!(bodies.len(), 2);
+    for body in &bodies {
+        let parsed: Value = serde_json::from_str(body).expect("a JSON body");
+        let roles: Vec<&str> = parsed["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .filter_map(|message| message["role"].as_str())
+            .collect();
+        assert!(!roles.contains(&"system"), "{roles:?}");
+    }
+}
+
+/// Opening the model picker while a turn is in flight keeps the scope footer; only attempting to
+/// switch is refused with the wait message.
+#[test]
+fn choices_footer_keeps_scope_while_turn_is_in_flight() {
+    let (port, _served) = recorded_in_pieces(2, |index, _| match index {
+        0 => vec![(Duration::ZERO, streamed("bonjour"))],
+        _ => vec![(Duration::from_secs(3), streamed("encore"))],
+    });
+    let (_temp, core) = quiet_core(google_at(port, "gemini-3.8-flash", None));
+
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
+    let id = open_id(core);
+
+    let token = ai::ai_turn_token();
+    let asking = core.run(ai::ai_follow_up(core, token, id.clone(), "again".into(), None));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !core.chat.in_flight(&id) {
+        assert!(Instant::now() < deadline, "the turn never became in flight");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let choices = block(core, ai::ai_choices(core, Some(id.clone())));
+    assert_eq!(choices.footer, words::footer_this_chat());
+    assert_ne!(choices.footer, words::wait_to_switch());
+    assert_eq!(
+        block(core, ai::ai_switch(core, Some(id), "google".into(), "gemini-4-neon".into())).err(),
+        Some(words::wait_to_switch())
+    );
+
+    ai::ai_stop_turn(core, token);
+    assert_eq!(ran(core, asking), Ok(String::new()));
+}
+
+/// A legacy chat with no recorded answerer never writes back an effort level refused during its
+/// turn.
+#[test]
+fn legacy_chat_does_not_write_back_refused_effort() {
+    let (port, served) = recorded(2, Duration::ZERO, |index, _| match index {
+        0 => refused(400, LEVEL_REFUSED),
+        _ => streamed("bonjour"),
+    });
+    let temp = data_dir();
+    let mut prefs: Value = serde_json::from_str(QUIET_PREFS_JSON).expect("the quiet preferences");
+    prefs["ai"] = google_at(port, "gemini-3.8-flash", Some("high"));
+    std::fs::write(temp.path().join("preferences.json"), prefs.to_string()).expect("the preferences");
+    let legacy = json!([{
+        "id": "chat:1",
+        "title": "hello",
+        "last": 1_788_201_736,
+        "messages": [
+            { "role": "user", "content": "hello" },
+            { "role": "assistant", "content": "hi" }
+        ]
+    }]);
+    std::fs::write(temp.path().join("conversations.json"), legacy.to_string()).expect("the chats");
+    let core = core_in(temp.path()).core;
+
+    assert_eq!(core.chat.answerer_of("chat:1"), None);
+    assert_eq!(
+        block(core, ai::ai_follow_up(core, ai::ai_turn_token(), "chat:1".into(), "again".into(), None)),
+        Ok("bonjour".to_string())
+    );
+    assert_eq!(core.chat.answerer_of("chat:1").expect("an answerer").effort, None);
+    served.join().expect("served");
+}
+
+/// An unanswered chat whose answerer differs from the default validates and writes effort against
+/// its own model without altering the default.
+#[test]
+fn unanswered_chat_with_different_answerer_validates_its_own_model() {
+    let temp = data_dir();
+    let mut prefs: Value = serde_json::from_str(QUIET_PREFS_JSON).expect("the quiet preferences");
+    prefs["ai"] = google_at(1, "gemini-3.8-flash", Some("low"));
+    std::fs::write(temp.path().join("preferences.json"), prefs.to_string()).expect("the preferences");
+    let unanswered = json!([{
+        "id": "chat:1",
+        "title": "hello",
+        "last": 1_788_201_736,
+        "messages": [{ "role": "user", "content": "hello" }],
+        "answerer": { "provider": "google", "model": "gemini-3-pro-preview" }
+    }]);
+    std::fs::write(temp.path().join("conversations.json"), unanswered.to_string()).expect("the chats");
+    let core = core_in(temp.path()).core;
+
+    assert_eq!(
+        block(core, ai::ai_set_effort(core, Some("chat:1".into()), Some(Effort::Medium))).expect_err("refused"),
+        words::effort_not_offered()
+    );
+    assert_eq!(default_effort(core), Some(Effort::Low));
+    assert_eq!(core.chat.answerer_of("chat:1").expect("an answerer").effort, None);
+
+    block(core, ai::ai_set_effort(core, Some("chat:1".into()), Some(Effort::High))).expect("chosen");
+    assert_eq!(core.chat.answerer_of("chat:1").expect("an answerer").effort, Some(Effort::High));
+    assert_eq!(default_effort(core), Some(Effort::Low), "the default is untouched");
 }

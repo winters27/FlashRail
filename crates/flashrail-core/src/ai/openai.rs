@@ -713,7 +713,7 @@ async fn exchange(
     // Kept as well as handed out, because a turn that asks for a tool has to
     // send its own words back with the calls, and the caller only sees the
     // pieces as they go past.
-    let mut said = Said::default();
+    let mut said = Said { accepted: true, ..Said::default() };
     let mut calls = Calls::default();
     // When the first piece arrived, so the answer can be timed from there.
     // Measured from the first piece rather than from the request, because
@@ -826,6 +826,8 @@ pub struct Said {
     /// From the first piece to the last, in milliseconds. Zero when nothing
     /// arrived, and what a local model's speed is read from.
     pub generating_ms: u64,
+    /// Whether the service returned a 2xx response before this exchange ended.
+    pub accepted: bool,
     /// Whether it was told to stop rather than finishing.
     ///
     /// Not an error. What arrived is still an answer and is still worth

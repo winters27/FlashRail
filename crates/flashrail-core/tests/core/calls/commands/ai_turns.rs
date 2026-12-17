@@ -911,3 +911,41 @@ fn a_chat_is_renamed_tidily() {
     let again = core_in(temp.path()).core;
     assert_eq!(block(again, ai::ai_conversations(again))[0].title, "é".repeat(80));
 }
+
+/// A stop that arrives before the turn reaches the gate still cancels it, with no request sent.
+#[test]
+fn stop_before_takes_turn_cancels_the_turn() {
+    let served = Arc::new(AtomicUsize::new(0));
+    let counting = served.clone();
+    let (port, _serving) = recorded(1, Duration::ZERO, move |_, _| {
+        counting.fetch_add(1, Ordering::SeqCst);
+        streamed("never")
+    });
+    let (_temp, core) = quiet_core(local_at(port), Vec::new());
+    let heard = hear(core);
+
+    let token = ai::ai_turn_token();
+    ai::ai_stop_turn(core, token);
+    assert_eq!(block(core, ai::ai_ask(core, token, "hello".into(), None)), Err("Stopped.".to_string()));
+    assert_eq!(served.load(Ordering::SeqCst), 0, "no request was sent");
+    assert!(heard.events().is_empty(), "{:?}", heard.events());
+    assert!(block(core, ai::ai_conversations(core)).is_empty());
+}
+
+/// An edit on a question with no answer yet keeps what arrived before a stop and says nothing
+/// about keeping an earlier answer.
+#[test]
+fn stopped_edit_on_unanswered_question_keeps_what_arrived() {
+    let (port, _served) = recorded_in_pieces(1, |_, _| pausing(said_line("par"), LONG, "tial"));
+    let (_temp, core) = quiet_core(local_at(port), vec![saved("chat:1", &[("hello", "")])]);
+    let heard = hear(core);
+
+    let token = ai::ai_turn_token();
+    let asking = core.run(ai::ai_edit(core, token, "chat:1".into(), 0, "hello".into(), "edited".into()));
+    heard.until("the first words", |events| events.contains(&Ev::Said("par".into())));
+    std::thread::sleep(STOP_AT);
+    stop_and_time(&heard, core, token, 1);
+    assert_eq!(ran(core, asking), Ok("par".to_string()));
+    assert_eq!(said_in(core, "chat:1"), turns(&[("user", "edited"), ("assistant", "par")]));
+    assert!(heard.notes().is_empty(), "{:?}", heard.notes());
+}

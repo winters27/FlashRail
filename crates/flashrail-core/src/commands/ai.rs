@@ -475,6 +475,9 @@ async fn turn(core: &'static Core, token: u64, target: Target, kind: Kind) -> Re
         Kind::Edit { from_last, text, .. } => crate::ai::chat::redo(core, how, Redo::Edit { from_last, text }, &mut guard).await,
     };
     if answer.is_ok() && core.chat.answerer_of(&id).is_none() {
+        let current_facts = core.keys.get(&answering.id);
+        let current_levels = effort::levels_here(&answering, &answering.model, current_facts.as_ref());
+        let answerer = Answerer { effort: effort::carry(answerer.effort, current_levels.as_ref()), ..answerer };
         core.chat.set_answerer(&id, answerer, false);
     }
     core.chat.save(core);
@@ -615,20 +618,50 @@ pub async fn ai_set_effort(
             core.chat.save(core);
         }
         None => {
-            let default = default.ok_or_else(words::effort_not_offered)?;
-            if !offered(Some(&default), &default.model) {
-                return Err(words::effort_not_offered());
-            }
-            crate::commands::settings::change_preferences(core, |prefs| {
-                if let Some(held) = prefs.ai.providers.iter_mut().find(|held| held.id == default.id) {
-                    held.effort = effort;
-                }
-            })
-            .await?;
-            if let Some(id) = conversation.as_deref() {
-                if let Some(answerer) = core.chat.answerer_of(id) {
-                    core.chat.set_answerer(id, Answerer { effort, ..answerer }, false);
+            let unanswered = conversation
+                .as_deref()
+                .and_then(|id| core.chat.answerer_of(id).map(|answerer| (id, answerer)));
+            match unanswered {
+                Some((id, answerer)) => {
+                    let provider = settings.providers.iter().find(|held| held.id == answerer.provider);
+                    let model = if answerer.model.trim().is_empty() {
+                        provider.map(|provider| provider.model.clone()).unwrap_or_default()
+                    } else {
+                        answerer.model.clone()
+                    };
+                    if !offered(provider, &model) {
+                        return Err(words::effort_not_offered());
+                    }
+                    let same_as_default = default.as_ref().is_some_and(|default| {
+                        default.id == answerer.provider
+                            && crate::ai::catalog::model_key(&default.model) == crate::ai::catalog::model_key(&model)
+                    });
+                    if same_as_default {
+                        if let Some(default) = default.as_ref() {
+                            crate::commands::settings::change_preferences(core, |prefs| {
+                                if let Some(held) = prefs.ai.providers.iter_mut().find(|held| held.id == default.id) {
+                                    held.effort = effort;
+                                }
+                            })
+                            .await?;
+                        }
+                    }
+                    if !core.chat.set_answerer(id, Answerer { effort, ..answerer }, false) {
+                        return Err("That conversation is no longer here.".to_string());
+                    }
                     core.chat.save(core);
+                }
+                None => {
+                    let default = default.ok_or_else(words::effort_not_offered)?;
+                    if !offered(Some(&default), &default.model) {
+                        return Err(words::effort_not_offered());
+                    }
+                    crate::commands::settings::change_preferences(core, |prefs| {
+                        if let Some(held) = prefs.ai.providers.iter_mut().find(|held| held.id == default.id) {
+                            held.effort = effort;
+                        }
+                    })
+                    .await?;
                 }
             }
         }
@@ -645,7 +678,11 @@ pub async fn ai_set_instructions(core: &'static Core, text: String) -> Result<St
     if let Some(screened) = recognize::screen(&text) {
         return Err(screened.words);
     }
-    let kept: String = text.chars().take(INSTRUCTIONS_MOST).collect();
+    let kept: String = if text.trim().is_empty() {
+        String::new()
+    } else {
+        text.chars().take(INSTRUCTIONS_MOST).collect()
+    };
     let stored = kept.clone();
     crate::commands::settings::change_preferences(core, move |prefs| prefs.ai.instructions = stored).await?;
     Ok(kept)
