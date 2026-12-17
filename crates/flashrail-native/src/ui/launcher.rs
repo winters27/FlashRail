@@ -7645,6 +7645,8 @@ impl LauncherView {
                         let failed = !self.updating.running && !self.updating.outcome.is_empty();
                         let pill_label: SharedString = if self.updating.running {
                             "Updating...".into()
+                        } else if self.updating.parked {
+                            "Review".into()
                         } else if failed {
                             "Retry update".into()
                         } else {

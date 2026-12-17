@@ -2202,16 +2202,13 @@ dependencies = [
  "ignore",
  "image",
  "minisign-verify",
- "ndarray",
  "notify",
- "ort",
  "png 0.18.1",
  "raw-window-handle",
  "reqwest",
  "rqrr",
  "rubato",
  "rusqlite",
- "rustfft",
  "serde",
  "serde_json",
  "sha1",
@@ -2221,7 +2218,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "transcribe-rs",
  "tray-icon",
  "unicode-segmentation",
  "url",
@@ -2232,6 +2228,20 @@ dependencies = [
  "windows-future 0.3.2",
  "zeno",
  "zip",
+]
+
+[[package]]
+name = "flashrail-dictation"
+version = "0.5.0"
+dependencies = [
+ "embed-resource",
+ "ndarray",
+ "ort",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "transcribe-rs",
+ "windows 0.62.2",
 ]
 
 [[package]]

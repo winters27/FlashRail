@@ -760,24 +760,39 @@ async fn exchange(
     super::provider::check(&provider.base_url)
         .map_err(|why| AskFailure::Other(why.message().to_string()))?;
 
-    let mut request = client
-        .post(endpoint(&provider.base_url))
-        .json(&body(provider, messages, tools, effort));
-
-    for (name, value) in headers(provider) {
-        request = request.header(name, value);
-    }
-
     let stopping = stopper.stopping();
     tokio::pin!(stopping);
     let stopped = || Said { stopped: true, ..Said::default() };
 
-    let sent = std::time::Instant::now();
-    let response = tokio::select! {
-        biased;
-        _ = &mut stopping => return Ok(stopped()),
-        response = request.send() => response
-            .map_err(|err| AskFailure::Other(format!("could not reach {}: {err}", provider.name)))?,
+    let payload = body(provider, messages, tools, effort);
+    let extra_headers = headers(provider);
+    let url = endpoint(&provider.base_url);
+
+    // Retry transient 503 overload responses up to twice before any output arrives
+    // (0.5 s then 1.0 s), raced against `stopping` so Esc cancels immediately.
+    let mut attempt = 0u32;
+    let (sent, response) = loop {
+        let mut request = client.post(&url).json(&payload);
+        for (name, value) in &extra_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let sent = std::time::Instant::now();
+        let response = tokio::select! {
+            biased;
+            _ = &mut stopping => return Ok(stopped()),
+            response = request.send() => response
+                .map_err(|err| AskFailure::Other(format!("could not reach {}: {err}", provider.name)))?,
+        };
+        if response.status().as_u16() == 503 && attempt < 2 {
+            let wait = std::time::Duration::from_millis(500 * (1u64 << attempt));
+            attempt += 1;
+            tokio::select! {
+                biased;
+                _ = &mut stopping => return Ok(stopped()),
+                _ = tokio::time::sleep(wait) => continue,
+            }
+        }
+        break (sent, response);
     };
 
     if !response.status().is_success() {
