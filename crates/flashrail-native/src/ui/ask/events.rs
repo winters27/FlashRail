@@ -11,7 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use flashrail_core::ai::approval::{AiAsking, Asking};
 use flashrail_core::ai::catalog::AiCatalogChanged;
-use flashrail_core::ai::chat::{AiDone, AiFailed, AiSaid, AiThinking, AiUsed, AiUsing, Finished, Step, Used};
+use flashrail_core::ai::chat::{
+    AiDone, AiFailed, AiNoted, AiSaid, AiThinking, AiThought, AiTurn, AiUsed, AiUsing, Finished,
+    Noted, Step, Thought, TurnBegun, Used,
+};
 use flashrail_core::bus::{Bus, Event, Subscription};
 use flashrail_core::commands::settings::PreferencesChanged;
 use flashrail_core::session::SystemSettingChanged;
@@ -22,8 +25,11 @@ const MAX_QUEUED_EVENTS: usize = 16_384;
 /// One ordered AI streaming or approval event from the core bus.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AskStreamEvent {
+    Turn(TurnBegun),
     Said(String),
     Thinking(String),
+    Thought(Thought),
+    Noted(Noted),
     Using(Step),
     Used(Used),
     Done(Finished),
@@ -105,6 +111,10 @@ impl AskEvents {
             let _ = ev.wake.try_send(());
         };
 
+        let s_turn = {
+            let ev = events.clone();
+            bus.subscribe::<AiTurn>(move |p| push(&ev, AskStreamEvent::Turn(p.clone())))
+        };
         let s_said = {
             let ev = events.clone();
             bus.subscribe::<AiSaid>(move |p| push(&ev, AskStreamEvent::Said(p.clone())))
@@ -112,6 +122,14 @@ impl AskEvents {
         let s_think = {
             let ev = events.clone();
             bus.subscribe::<AiThinking>(move |p| push(&ev, AskStreamEvent::Thinking(p.clone())))
+        };
+        let s_thought = {
+            let ev = events.clone();
+            bus.subscribe::<AiThought>(move |p| push(&ev, AskStreamEvent::Thought(*p)))
+        };
+        let s_noted = {
+            let ev = events.clone();
+            bus.subscribe::<AiNoted>(move |p| push(&ev, AskStreamEvent::Noted(p.clone())))
         };
         let s_using = {
             let ev = events.clone();
@@ -159,8 +177,8 @@ impl AskEvents {
             .subscriptions
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = vec![
-            s_said, s_think, s_using, s_used, s_done, s_failed, s_asking, s_prefs, s_sys,
-            s_catalog,
+            s_turn, s_said, s_think, s_thought, s_noted, s_using, s_used, s_done, s_failed,
+            s_asking, s_prefs, s_sys, s_catalog,
         ];
 
         events

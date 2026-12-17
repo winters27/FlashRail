@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use flashrail_core::ai::approval::Asking;
-use flashrail_core::ai::chat::{Finished, Spent, Step, Summary, Used};
+use flashrail_core::ai::chat::{Finished, Spent, Step, Summary, TurnBegun, Used};
 use flashrail_core::ai::openai::Part;
 use flashrail_core::clipboard::kind::Kind;
 use flashrail_core::clipboard::monitor::Skipped;
@@ -256,9 +256,13 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
     vcx.update(|_, cx| intercept_ask_keys(&view, |_| true, cx));
     vcx.run_until_parked();
 
-    assert!(fake.calls().contains(&AskCall::Ask("Check status".into())));
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::Ask(_, q) if q == "Check status")));
 
-    // Feed interleaved streaming events: Thinking -> Using -> Used -> Said -> Done.
+    // Feed interleaved streaming events: Turn -> Thinking -> Using -> Used -> Said -> Done.
+    let token = fake.last_token();
     let mut done = Finished::default();
     done.spent = Spent {
         input: 400,
@@ -275,6 +279,10 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
             v.apply_changes(
                 AskChanges {
                     stream: vec![
+                        AskStreamEvent::Turn(TurnBegun {
+                            token,
+                            conversation: "c1".into(),
+                        }),
                         AskStreamEvent::Thinking("Checking repo state...".into()),
                         AskStreamEvent::Using(Step {
                             id: "s1".into(),
@@ -385,11 +393,16 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
         });
     });
     vcx.run_until_parked();
+    let token = fake.last_token();
     vcx.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.apply_changes(
                 AskChanges {
                     stream: vec![
+                        AskStreamEvent::Turn(TurnBegun {
+                            token,
+                            conversation: "c1".into(),
+                        }),
                         AskStreamEvent::Said("Partial answer before drop.".into()),
                         AskStreamEvent::Failed("Connection reset".into()),
                     ],
@@ -421,7 +434,10 @@ fn ask_view_streams_ordered_parts_and_guards_approval_settle(cx: &mut TestAppCon
     vcx.run_until_parked();
     vcx.simulate_keystrokes("ctrl-n");
     vcx.run_until_parked();
-    assert!(fake.calls().contains(&AskCall::Stop));
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::StopTurn(_))));
     vcx.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.apply_changes(

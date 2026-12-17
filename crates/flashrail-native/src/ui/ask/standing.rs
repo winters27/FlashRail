@@ -121,6 +121,7 @@ pub(super) enum TipOn {
     Chip,
     Tally,
     Fix(usize),
+    Again,
 }
 
 impl Pasted {
@@ -632,7 +633,8 @@ impl AskView {
             self.fix_focus = None;
         }
         self.banner_cause = cause;
-        if (fixing || blocking) && self.picker.is_none() {
+        let owner_focused = self.picker.is_some() || self.editor_focused(window, cx);
+        if (fixing || blocking) && !owner_focused {
             let first = banner.and_then(|banner| banner.buttons.iter().position(|button| button.enabled));
             if let Some(handle) = first.and_then(|at| self.banner_focus.get(at)).cloned() {
                 window.defer(cx, move |window, cx| window.focus(&handle, cx));

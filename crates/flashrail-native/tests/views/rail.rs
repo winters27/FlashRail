@@ -66,9 +66,7 @@ fn the_bar_names_the_open_conversation(cx: &mut TestAppContext) {
 
     vcx.update(|_, cx| {
         view.update(cx, |v, _| {
-            for row in &mut v.conversations {
-                row.open = false;
-            }
+            v.shown_chat = None;
         })
     });
     view.read_with(vcx, |v, _| assert_eq!(v.chat_title(), "AI Chat"));

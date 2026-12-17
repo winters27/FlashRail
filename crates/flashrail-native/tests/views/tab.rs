@@ -174,7 +174,8 @@ fn tab_asks_the_model_or_says_why_it_cannot(cx: &mut TestAppContext) {
         brain
             .fake_ask()
             .calls()
-            .contains(&AskCall::Ask("what is rust".into())),
+            .iter()
+            .any(|call| matches!(call, AskCall::Ask(_, q) if q == "what is rust")),
         "Tab with a ready AI provider did not ask the typed question"
     );
     assert!(

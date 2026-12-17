@@ -3,13 +3,16 @@
 //! Every `flashrail-core` async and blocking call runs on the core runtime
 //! through `Core::run` / `spawn_blocking`, never on GPUI's UI thread.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flashrail_core::ai::approval::Asking;
+use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::{Choices, KeyCheck, Service, Spending, Surface};
-use flashrail_core::ai::chat::{Spent, Summary, Turn};
+use flashrail_core::ai::chat::{AiTurn, Spent, Summary, Turn, TurnBegun};
 use flashrail_core::ai::openai::Attached;
 use flashrail_core::bus::Bus;
 use flashrail_core::commands::ai::Ready;
@@ -27,13 +30,33 @@ pub trait AskBrain: Send + Sync + 'static {
     fn ai_transcript(&self) -> Answer<Vec<Turn>>;
     fn ai_spent(&self) -> Answer<Spent>;
     fn ai_conversations(&self) -> Answer<Vec<Summary>>;
-    fn ai_ask(&self, question: String, attachments: Vec<Attached>) -> Answer<Result<String, String>>;
-    fn ai_follow_up(
+    fn ai_turn_token(&self) -> u64;
+    fn ai_opened(&self) -> Answer<(Option<String>, Vec<Turn>, Spent)>;
+    fn ai_transcript_of(&self, id: String) -> Answer<Option<(Vec<Turn>, Spent)>>;
+    fn ai_ask(
         &self,
+        token: u64,
         question: String,
         attachments: Vec<Attached>,
     ) -> Answer<Result<String, String>>;
+    fn ai_follow_up(
+        &self,
+        token: u64,
+        conversation: String,
+        question: String,
+        attachments: Vec<Attached>,
+    ) -> Answer<Result<String, String>>;
+    fn ai_again(&self, token: u64, conversation: String) -> Answer<Result<String, String>>;
+    fn ai_edit(
+        &self,
+        token: u64,
+        conversation: String,
+        from_last: usize,
+        expected: String,
+        text: String,
+    ) -> Answer<Result<String, String>>;
     fn ai_stop(&self);
+    fn ai_stop_turn(&self, token: u64);
     fn ai_new(&self) -> Answer<()>;
     fn ai_resume(&self, id: String) -> Answer<Result<(Vec<Turn>, Spent), String>>;
     fn ai_forget(&self, id: String) -> Answer<Vec<Summary>>;
@@ -76,6 +99,12 @@ pub trait AskBrain: Send + Sync + 'static {
     fn ai_surface_opened(&self, surface: Surface);
     /// The model new chats and Quick AI use.
     fn ai_set_default(&self, provider: String, model: String) -> Answer<Result<(), String>>;
+    /// How long `conversation` (or new chats when `None`) asks its model to think.
+    fn ai_set_effort(
+        &self,
+        conversation: Option<String>,
+        effort: Option<Effort>,
+    ) -> Answer<Result<Vec<Summary>, String>>;
 }
 
 /// Real implementation backed by `&'static Core`.
@@ -111,10 +140,31 @@ impl AskBrain for CoreAskBrain {
         Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
     }
 
-    fn ai_ask(&self, question: String, attachments: Vec<Attached>) -> Answer<Result<String, String>> {
+    fn ai_turn_token(&self) -> u64 {
+        flashrail_core::commands::ai::ai_turn_token()
+    }
+
+    fn ai_opened(&self) -> Answer<(Option<String>, Vec<Turn>, Spent)> {
+        let core = self.0;
+        let work = core.run(async move { flashrail_core::commands::ai::ai_opened(core) });
+        Box::pin(async move { work.await.ok().flatten().unwrap_or_default() })
+    }
+
+    fn ai_transcript_of(&self, id: String) -> Answer<Option<(Vec<Turn>, Spent)>> {
+        let core = self.0;
+        let work =
+            core.run(async move { flashrail_core::commands::ai::ai_transcript_of(core, id) });
+        Box::pin(async move { work.await.ok().flatten().flatten() })
+    }
+
+    fn ai_ask(
+        &self,
+        token: u64,
+        question: String,
+        attachments: Vec<Attached>,
+    ) -> Answer<Result<String, String>> {
         let core = self.0;
         let att = (!attachments.is_empty()).then_some(attachments);
-        let token = flashrail_core::commands::ai::ai_turn_token();
         let work = core.run(flashrail_core::commands::ai::ai_ask(core, token, question, att));
         Box::pin(async move {
             work.await
@@ -126,20 +176,60 @@ impl AskBrain for CoreAskBrain {
 
     fn ai_follow_up(
         &self,
+        token: u64,
+        conversation: String,
         question: String,
         attachments: Vec<Attached>,
     ) -> Answer<Result<String, String>> {
         let core = self.0;
         let att = (!attachments.is_empty()).then_some(attachments);
-        let token = flashrail_core::commands::ai::ai_turn_token();
-        let work = core.run(async move {
-            match flashrail_core::commands::ai::ai_opened(core).0 {
-                Some(conversation) => {
-                    flashrail_core::commands::ai::ai_follow_up(core, token, conversation, question, att).await
-                }
-                None => flashrail_core::commands::ai::ai_ask(core, token, question, att).await,
-            }
-        });
+        let work = core.run(flashrail_core::commands::ai::ai_follow_up(
+            core,
+            token,
+            conversation,
+            question,
+            att,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn ai_again(&self, token: u64, conversation: String) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_again(
+            core,
+            token,
+            conversation,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
+
+    fn ai_edit(
+        &self,
+        token: u64,
+        conversation: String,
+        from_last: usize,
+        expected: String,
+        text: String,
+    ) -> Answer<Result<String, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_edit(
+            core,
+            token,
+            conversation,
+            from_last,
+            expected,
+            text,
+        ));
         Box::pin(async move {
             work.await
                 .ok()
@@ -152,6 +242,13 @@ impl AskBrain for CoreAskBrain {
         let core = self.0;
         drop(core.run(async move {
             flashrail_core::commands::ai::ai_stop(core);
+        }));
+    }
+
+    fn ai_stop_turn(&self, token: u64) {
+        let core = self.0;
+        drop(core.run(async move {
+            flashrail_core::commands::ai::ai_stop_turn(core, token);
         }));
     }
 
@@ -354,6 +451,25 @@ impl AskBrain for CoreAskBrain {
                 .unwrap_or_else(|| Err(STOPPING.to_string()))
         })
     }
+
+    fn ai_set_effort(
+        &self,
+        conversation: Option<String>,
+        effort: Option<Effort>,
+    ) -> Answer<Result<Vec<Summary>, String>> {
+        let core = self.0;
+        let work = core.run(flashrail_core::commands::ai::ai_set_effort(
+            core,
+            conversation,
+            effort,
+        ));
+        Box::pin(async move {
+            work.await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| Err(STOPPING.to_string()))
+        })
+    }
 }
 
 fn stopped_check() -> KeyCheck {
@@ -366,9 +482,12 @@ fn stopped_check() -> KeyCheck {
 /// Recorded call observed by [`FakeAskBrain`] in unit/view tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskCall {
-    Ask(String),
-    FollowUp(String),
+    Ask(u64, String),
+    FollowUp(u64, String, String),
+    Again(u64, String),
+    Edit(u64, String, usize, String, String),
     Stop,
+    StopTurn(u64),
     New,
     Resume(String),
     Forget(String),
@@ -386,6 +505,7 @@ pub enum AskCall {
     CancelKeyCheck,
     SurfaceOpened(Surface),
     SetDefault(String, String),
+    SetEffort(Option<String>, Option<Effort>),
 }
 
 /// In-memory test & screenshot double for [`AskBrain`].
@@ -404,6 +524,27 @@ pub struct FakeAskBrain {
     pub key_checks: Mutex<Vec<KeyCheck>>,
     /// While set, a key check waits until a message arrives on it or it closes.
     pub key_check_held: Mutex<Option<async_channel::Receiver<()>>>,
+    /// Conversation id published in `AiTurn` by `ai_ask` when set; otherwise minted sequentially.
+    pub ask_conversation: Mutex<Option<String>>,
+    /// Whether fake turn commands publish an `AiTurn` block on `bus`.
+    pub publish_turn: Mutex<bool>,
+    /// Outcome returned by fake turn commands (`ai_ask`, `ai_follow_up`, `ai_again`, `ai_edit`).
+    pub turn_result: Mutex<Result<String, String>>,
+    /// While set, fake turn commands wait until a message arrives on it or it closes.
+    pub turn_held: Mutex<Option<async_channel::Receiver<()>>>,
+    /// Explicit override for `ai_opened`; when `None`, derives from `conversations`/`turns`/`spent`.
+    pub opened_result: Mutex<Option<(Option<String>, Vec<Turn>, Spent)>>,
+    /// While set, `ai_opened` waits until a message arrives on it or it closes.
+    pub opened_held: Mutex<Option<async_channel::Receiver<()>>>,
+    /// Per-conversation transcripts for `ai_transcript_of`.
+    pub transcripts: Mutex<HashMap<String, Option<(Vec<Turn>, Spent)>>>,
+    /// While set, `ai_set_effort` waits until a message arrives on it or it closes.
+    pub effort_held: Mutex<Option<async_channel::Receiver<()>>>,
+    /// Outcome of `ai_set_effort` when failing.
+    pub effort_result: Mutex<Result<(), String>>,
+    next_token: AtomicU64,
+    last_token: AtomicU64,
+    next_chat: AtomicU64,
     pub calls: Mutex<Vec<AskCall>>,
     /// Where a case publishes the AI stream a subscribed view hears, as the core's bus does.
     pub bus: Bus,
@@ -432,6 +573,18 @@ impl Default for FakeAskBrain {
             key_check: Mutex::new(KeyCheck::default()),
             key_checks: Mutex::new(Vec::new()),
             key_check_held: Mutex::new(None),
+            ask_conversation: Mutex::new(None),
+            publish_turn: Mutex::new(true),
+            turn_result: Mutex::new(Ok(String::new())),
+            turn_held: Mutex::new(None),
+            opened_result: Mutex::new(None),
+            opened_held: Mutex::new(None),
+            transcripts: Mutex::new(HashMap::new()),
+            effort_held: Mutex::new(None),
+            effort_result: Mutex::new(Ok(())),
+            next_token: AtomicU64::new(1),
+            last_token: AtomicU64::new(0),
+            next_chat: AtomicU64::new(1),
             calls: Mutex::new(Vec::new()),
             bus: Bus::new(),
         }
@@ -443,6 +596,10 @@ impl FakeAskBrain {
         Self::default()
     }
 
+    pub fn last_token(&self) -> u64 {
+        self.last_token.load(Ordering::Relaxed)
+    }
+
     pub fn calls(&self) -> Vec<AskCall> {
         self.calls.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -452,6 +609,28 @@ impl FakeAskBrain {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(call);
+    }
+
+    fn turn_answer(&self, token: u64, conversation: String) -> Answer<Result<String, String>> {
+        if *self.publish_turn.lock().unwrap_or_else(|p| p.into_inner()) {
+            self.bus.publish::<AiTurn>(TurnBegun { token, conversation });
+        }
+        let result = self
+            .turn_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let held = self
+            .turn_held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
+            result
+        })
     }
 
     fn checked(&self) -> Answer<KeyCheck> {
@@ -510,22 +689,117 @@ impl AskBrain for FakeAskBrain {
         Box::pin(std::future::ready(c))
     }
 
-    fn ai_ask(&self, question: String, _attachments: Vec<Attached>) -> Answer<Result<String, String>> {
-        self.record(AskCall::Ask(question));
-        Box::pin(std::future::ready(Ok(String::new())))
+    fn ai_turn_token(&self) -> u64 {
+        let token = self.next_token.fetch_add(1, Ordering::Relaxed);
+        self.last_token.store(token, Ordering::Relaxed);
+        token
+    }
+
+    fn ai_opened(&self) -> Answer<(Option<String>, Vec<Turn>, Spent)> {
+        let override_res = self
+            .opened_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let res = override_res.unwrap_or_else(|| {
+            let id = self
+                .conversations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .find(|s| s.open)
+                .map(|s| s.id.clone());
+            let turns = self.turns.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let spent = *self.spent.lock().unwrap_or_else(|p| p.into_inner());
+            (id, turns, spent)
+        });
+        let held = self
+            .opened_held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
+            res
+        })
+    }
+
+    fn ai_transcript_of(&self, id: String) -> Answer<Option<(Vec<Turn>, Spent)>> {
+        if let Some(entry) = self
+            .transcripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&id)
+            .cloned()
+        {
+            return Box::pin(std::future::ready(entry));
+        }
+        let turns = self.turns.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let spent = *self.spent.lock().unwrap_or_else(|p| p.into_inner());
+        Box::pin(std::future::ready(Some((turns, spent))))
+    }
+
+    fn ai_ask(
+        &self,
+        token: u64,
+        question: String,
+        _attachments: Vec<Attached>,
+    ) -> Answer<Result<String, String>> {
+        self.record(AskCall::Ask(token, question));
+        let conversation = self
+            .ask_conversation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or_else(|| {
+                let n = self.next_chat.fetch_add(1, Ordering::Relaxed);
+                format!("chat:{n}")
+            });
+        self.turn_answer(token, conversation)
     }
 
     fn ai_follow_up(
         &self,
+        token: u64,
+        conversation: String,
         question: String,
         _attachments: Vec<Attached>,
     ) -> Answer<Result<String, String>> {
-        self.record(AskCall::FollowUp(question));
-        Box::pin(std::future::ready(Ok(String::new())))
+        self.record(AskCall::FollowUp(token, conversation.clone(), question));
+        self.turn_answer(token, conversation)
+    }
+
+    fn ai_again(&self, token: u64, conversation: String) -> Answer<Result<String, String>> {
+        self.record(AskCall::Again(token, conversation.clone()));
+        self.turn_answer(token, conversation)
+    }
+
+    fn ai_edit(
+        &self,
+        token: u64,
+        conversation: String,
+        from_last: usize,
+        expected: String,
+        text: String,
+    ) -> Answer<Result<String, String>> {
+        self.record(AskCall::Edit(
+            token,
+            conversation.clone(),
+            from_last,
+            expected,
+            text,
+        ));
+        self.turn_answer(token, conversation)
     }
 
     fn ai_stop(&self) {
         self.record(AskCall::Stop);
+    }
+
+    fn ai_stop_turn(&self, token: u64) {
+        self.record(AskCall::StopTurn(token));
     }
 
     fn ai_new(&self) -> Answer<()> {
@@ -686,5 +960,34 @@ impl AskBrain for FakeAskBrain {
     fn ai_set_default(&self, provider: String, model: String) -> Answer<Result<(), String>> {
         self.record(AskCall::SetDefault(provider, model));
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn ai_set_effort(
+        &self,
+        conversation: Option<String>,
+        effort: Option<Effort>,
+    ) -> Answer<Result<Vec<Summary>, String>> {
+        self.record(AskCall::SetEffort(conversation, effort));
+        let res = self
+            .effort_result
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let list = self
+            .conversations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let held = self
+            .effort_held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move {
+            if let Some(held) = held {
+                let _ = held.recv().await;
+            }
+            res.map(|()| list)
+        })
     }
 }

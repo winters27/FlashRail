@@ -4,7 +4,10 @@
 
 use std::time::Duration;
 
-use flashrail_core::ai::catalog::{words, Choices, ModelOffer, Surface, SETTINGS_KEYS};
+use flashrail_core::ai::catalog::effort::Effort;
+use flashrail_core::ai::catalog::{
+    words, Choices, EffortBand, ModelOffer, Surface, SETTINGS_KEYS,
+};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     anchored, deferred, div, point, prelude::*, px, Anchor, AnyElement, Bounds, ClickEvent,
@@ -39,6 +42,17 @@ const DEFAULT_MARK: &str = "Default";
 const RECENT: &str = "Recent";
 const LOADING: &str = "Loading\u{2026}";
 const SEARCH_PLACEHOLDER: &str = "Search models";
+const BAND_TITLE: &str = "Effort";
+const BAND_HEAD_HEIGHT: f32 = 22.0;
+const BAND_LEVEL_HEIGHT: f32 = 24.0;
+const BAND_LEVEL_PAD: f32 = 8.0;
+const BAND_LEVEL_GAP: f32 = 4.0;
+const BAND_GAP: f32 = 4.0;
+const BAND_PAD_Y: f32 = 8.0;
+const BAND_LINE: f32 = 14.0;
+const BAND_MEANING_TWO: f32 = 28.0;
+const BAND_MEANING_ONE: f32 = 14.0;
+const BAND_COMPACT_HEIGHT: f32 = 560.0;
 
 /// One model the picker lists, and the key it belongs to.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,8 +85,12 @@ pub(super) struct Picker {
     typed: String,
     typed_round: u64,
     search_focus: FocusHandle,
+    band_focus: FocusHandle,
     manage_focus: FocusHandle,
     add_focus: FocusHandle,
+    pending_effort: Option<Effort>,
+    hovered_effort: Option<Effort>,
+    wait_model_switch: bool,
     _search: Subscription,
 }
 
@@ -208,12 +226,32 @@ impl Picker {
         }
     }
 
+    fn band(&self) -> Option<&EffortBand> {
+        self.choices
+            .as_ref()?
+            .effort
+            .as_ref()
+            .filter(|band| !band.levels.is_empty())
+    }
+
+    fn has_band(&self) -> bool {
+        self.band().is_some()
+    }
+
+    fn shown_effort(&self) -> Option<Effort> {
+        self.pending_effort
+            .or_else(|| self.band().and_then(|band| band.shown))
+    }
+
     fn stops(&self) -> Vec<FocusHandle> {
         let mut stops = Vec::new();
         if self.has_search() {
             stops.push(self.search_focus.clone());
         }
         stops.push(self.focus.clone());
+        if self.has_band() {
+            stops.push(self.band_focus.clone());
+        }
         if self.choices.as_ref().is_some_and(|choices| choices.empty.is_some()) {
             stops.push(self.add_focus.clone());
         }
@@ -244,18 +282,56 @@ impl AskView {
     /// What the open picker's footer says.
     pub fn picker_footer(&self) -> Option<String> {
         let picker = self.picker.as_ref()?;
+        if picker.wait_model_switch && (self.in_flight_turn || self.streaming) {
+            return Some(words::wait_to_switch());
+        }
         if picker.for_default {
             return Some(words::footer_new_chat());
         }
         picker.choices.as_ref().map(|choices| choices.footer.clone())
     }
 
-    /// Which part of the open picker has the keyboard: "search", "list", "add-key" or "manage".
+    /// The open picker's effort band, when the current model offers known levels.
+    pub fn picker_effort_band(&self) -> Option<EffortBand> {
+        self.picker.as_ref()?.band().cloned()
+    }
+
+    /// Which effort level the open picker's band currently shows as active.
+    pub fn picker_effort_shown(&self) -> Option<Effort> {
+        self.picker.as_ref()?.shown_effort()
+    }
+
+    /// The meaning line currently shown in the open picker's effort band.
+    pub fn picker_effort_meaning(&self) -> Option<String> {
+        let picker = self.picker.as_ref()?;
+        let band = picker.band()?;
+        let active = picker.hovered_effort.or_else(|| picker.shown_effort());
+        if let Some(level) = active {
+            if let Some(entry) = band.levels.iter().find(|item| item.effort == level) {
+                return Some(entry.meaning.clone());
+            }
+        }
+        Some(band.none_chosen.clone())
+    }
+
+    /// The cost or pending line currently shown in the open picker's effort band.
+    pub fn picker_effort_cost(&self) -> Option<String> {
+        let picker = self.picker.as_ref()?;
+        let band = picker.band()?;
+        if (self.streaming || self.in_flight_turn) && self.effort_waiting_next_turn {
+            Some(words::effort_pending())
+        } else {
+            Some(band.cost.clone())
+        }
+    }
+
+    /// Which part of the open picker has the keyboard: "search", "list", "band", "add-key" or "manage".
     pub fn picker_stop(&self, window: &Window) -> Option<&'static str> {
         let picker = self.picker.as_ref()?;
         [
             (&picker.search_focus, "search"),
             (&picker.focus, "list"),
+            (&picker.band_focus, "band"),
             (&picker.add_focus, "add-key"),
             (&picker.manage_focus, "manage"),
         ]
@@ -337,8 +413,12 @@ impl AskView {
             typed: String::new(),
             typed_round: 0,
             search_focus,
+            band_focus: cx.focus_handle(),
             manage_focus: cx.focus_handle(),
             add_focus: cx.focus_handle(),
+            pending_effort: None,
+            hovered_effort: None,
+            wait_model_switch: false,
             _search: subscription,
         });
         window.focus(&focus, cx);
@@ -381,11 +461,15 @@ impl AskView {
             .open_summary()
             .and_then(|summary| summary.who.as_ref())
             .map(|who| (who.provider_id.clone(), who.model.to_lowercase()));
+        let clear_pending = !self.effort_in_flight && self.pending_effort.is_none();
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
         let first = picker.choices.is_none();
         picker.choices = Some(choices);
+        if clear_pending {
+            picker.pending_effort = None;
+        }
         let rows = picker.rows();
         let still = picker
             .highlighted
@@ -426,15 +510,52 @@ impl AskView {
         let key = event.keystroke.key.as_str();
         let mods = &event.keystroke.modifiers;
         let plain = !mods.shift && !mods.control && !mods.alt && !mods.platform;
-        let (searches, highlighted, on_manage, on_add) = {
+        let (searches, highlighted, on_band, on_manage, on_add) = {
             let picker = self.picker.as_ref()?;
             (
                 picker.has_search(),
                 picker.highlighted,
+                picker.band_focus.is_focused(window),
                 picker.manage_focus.is_focused(window),
                 picker.add_focus.is_focused(window),
             )
         };
+        if on_band {
+            let taken = match key {
+                "left" | "arrowleft" if plain => {
+                    self.step_effort(-1, cx);
+                    true
+                }
+                "right" | "arrowright" if plain => {
+                    self.step_effort(1, cx);
+                    true
+                }
+                "home" if plain => {
+                    self.pick_effort_end(false, cx);
+                    true
+                }
+                "end" if plain => {
+                    self.pick_effort_end(true, cx);
+                    true
+                }
+                "up" | "arrowup" | "down" | "arrowdown" | "pageup" | "pagedown" if plain => true,
+                "enter" if plain => {
+                    self.close_picker(window, cx);
+                    true
+                }
+                "tab" if !mods.control && !mods.alt && !mods.platform => {
+                    self.walk_picker(mods.shift, window, cx);
+                    true
+                }
+                "escape" => {
+                    self.close_picker(window, cx);
+                    true
+                }
+                _ => true,
+            };
+            cx.notify();
+            return Some(taken);
+        }
         let moved = match key {
             "up" | "arrowup" if plain => Some((false, 1)),
             "down" | "arrowdown" if plain => Some((true, 1)),
@@ -524,6 +645,131 @@ impl AskView {
         .detach();
     }
 
+    fn step_effort(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let next = {
+            let Some(picker) = self.picker.as_ref() else {
+                return;
+            };
+            let Some(band) = picker.band() else {
+                return;
+            };
+            let count = band.levels.len();
+            if count == 0 {
+                return;
+            }
+            let current = picker
+                .shown_effort()
+                .and_then(|shown| band.levels.iter().position(|item| item.effort == shown));
+            let target = match current {
+                Some(idx) => {
+                    if delta < 0 {
+                        idx.saturating_sub(delta.unsigned_abs())
+                    } else {
+                        (idx + delta as usize).min(count - 1)
+                    }
+                }
+                None => {
+                    if delta < 0 {
+                        0
+                    } else {
+                        0
+                    }
+                }
+            };
+            band.levels[target].effort
+        };
+        self.choose_effort(next, cx);
+    }
+
+    fn pick_effort_end(&mut self, last: bool, cx: &mut Context<Self>) {
+        let level = {
+            let Some(picker) = self.picker.as_ref() else {
+                return;
+            };
+            let Some(band) = picker.band() else {
+                return;
+            };
+            if last {
+                band.levels.last()
+            } else {
+                band.levels.first()
+            }
+            .map(|item| item.effort)
+        };
+        if let Some(level) = level {
+            self.choose_effort(level, cx);
+        }
+    }
+
+    /// Chooses `level` from the picker's effort band, serializing writes so at most one
+    /// `ai_set_effort` call is in flight at a time.
+    pub(super) fn choose_effort(&mut self, level: Effort, cx: &mut Context<Self>) {
+        let for_default = self.picker.as_ref().is_some_and(|picker| picker.for_default);
+        if let Some(picker) = self.picker.as_mut() {
+            picker.pending_effort = Some(level);
+        }
+        if self.streaming || self.in_flight_turn {
+            self.effort_waiting_next_turn = true;
+        }
+        let conversation = if for_default {
+            None
+        } else {
+            self.conversation_id()
+        };
+        if self.effort_in_flight {
+            self.pending_effort = Some(level);
+            self.pending_effort_chat = conversation;
+            cx.notify();
+            return;
+        }
+        self.effort_in_flight = true;
+        self.launch_set_effort(conversation, level, cx);
+        cx.notify();
+    }
+
+    fn launch_set_effort(
+        &mut self,
+        conversation: Option<String>,
+        level: Effort,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = self.brain.ai_set_effort(conversation, Some(level));
+        cx.spawn(async move |view, cx| {
+            polled("ask set effort", async move {
+                let res = answer.await;
+                let _ = view.update(cx, |view, cx| view.finish_set_effort(res, cx));
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn finish_set_effort(
+        &mut self,
+        outcome: Result<Vec<flashrail_core::ai::chat::Summary>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            Ok(list) => self.take_conversations(list),
+            Err(why) => {
+                self.error = Some(why);
+                self.error_retryable = false;
+            }
+        }
+        if let Some(next) = self.pending_effort.take() {
+            let conversation = self.pending_effort_chat.clone();
+            self.launch_set_effort(conversation, next, cx);
+            cx.notify();
+            return;
+        }
+        self.effort_in_flight = false;
+        self.refresh_ready(cx);
+        if self.picker.is_some() {
+            self.fetch_choices(cx);
+        }
+        cx.notify();
+    }
+
     fn manage_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_picker(window, cx);
         self.brain.open_settings(Some(SETTINGS_KEYS.to_string()));
@@ -542,6 +788,9 @@ impl AskView {
         }
         if self.in_flight_turn || self.streaming {
             self.wait_to_switch = true;
+            if let Some(picker) = self.picker.as_mut() {
+                picker.wait_model_switch = true;
+            }
             cx.notify();
             return;
         }
@@ -610,6 +859,9 @@ impl AskView {
             return;
         };
         let inside = picker.focus.contains_focused(window, cx)
+            || picker.band_focus.is_focused(window)
+            || picker.manage_focus.is_focused(window)
+            || picker.add_focus.is_focused(window)
             || picker.search.read(cx).focus_handle(cx).is_focused(window);
         if inside {
             self.composer.update(cx, |input, cx| input.focus(window, cx));
@@ -643,6 +895,7 @@ impl AskView {
         let tallest = f32::from(window.viewport_size().height) * TALLEST;
         let (rows, lines) = picker.layout();
 
+        let band_focused = picker.band_focus.is_focused(window);
         let mut list: Vec<AnyElement> = Vec::new();
         match &picker.choices {
             None => list.push(
@@ -667,13 +920,18 @@ impl AskView {
                             provider_id,
                             tail,
                         } => list.push(self.picker_head(title, provider_id.as_deref(), tail)),
-                        Line::Row(at) => {
-                            list.push(self.picker_row(*at, &rows[*at], picker.highlighted == Some(*at), cx))
-                        }
+                        Line::Row(at) => list.push(self.picker_row(
+                            *at,
+                            &rows[*at],
+                            picker.highlighted == Some(*at),
+                            band_focused,
+                            cx,
+                        )),
                     }
                 }
             }
         }
+        let effort_band = self.render_effort_band(window, cx);
 
         let search = picker.has_search().then(|| {
             div()
@@ -755,6 +1013,7 @@ impl AskView {
                             .flex_col()
                             .children(list),
                     )
+                    .children(effort_band)
                     .child(
                         div()
                             .h(px(FOOT_HEIGHT))
@@ -901,11 +1160,156 @@ impl AskView {
             .into_any_element()
     }
 
+    fn render_effort_band(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picker = self.picker.as_ref()?;
+        let band = picker.band()?;
+        let t = self.tokens;
+        let colours = theme::colours_of(&self.look);
+        let shown = picker.shown_effort();
+        let band_focused = picker.band_focus.is_focused(window);
+        let meaning = self.picker_effort_meaning().unwrap_or_default();
+        let cost = self.picker_effort_cost().unwrap_or_default();
+        let compact = f32::from(window.viewport_size().height) < BAND_COMPACT_HEIGHT;
+
+        let make_row = |items: &[(usize, &flashrail_core::ai::catalog::EffortLevel)]| {
+            let mut row = div()
+                .h(px(BAND_LEVEL_HEIGHT))
+                .w_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(BAND_LEVEL_GAP));
+            for (idx, item) in items {
+                let level = item.effort;
+                let wire = level.wire();
+                let selected = shown == Some(level);
+                let hovered = picker.hovered_effort == Some(level);
+                let idx = *idx;
+                row = row.child(
+                    div()
+                        .id(("ask-effort-level", idx))
+                        .debug_selector(move || format!("ask-effort-{wire}"))
+                        .role(Role::Button)
+                        .aria_label(item.word.clone())
+                        .h(px(BAND_LEVEL_HEIGHT))
+                        .px(px(BAND_LEVEL_PAD))
+                        .flex_none()
+                        .rounded(px(ROW_RADIUS))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .whitespace_nowrap()
+                        .text_size(px(NAME_TEXT))
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if selected {
+                            t.text_primary
+                        } else {
+                            t.text_secondary
+                        })
+                        .when(selected, |pill| pill.bg(colours.selected))
+                        .when(!selected && hovered, |pill| pill.bg(theme::fill_1(t.light)))
+                        .border_1()
+                        .border_color(if selected && band_focused {
+                            colours.card.focus
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                        .on_hover(cx.listener(move |view, over: &bool, _, cx| {
+                            guard("ask effort level hover", || {
+                                if let Some(picker) = view.picker.as_mut() {
+                                    if *over {
+                                        picker.hovered_effort = Some(level);
+                                    } else if picker.hovered_effort == Some(level) {
+                                        picker.hovered_effort = None;
+                                    }
+                                    cx.notify();
+                                }
+                            })
+                        }))
+                        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                            guard("ask effort level click", || view.choose_effort(level, cx))
+                        }))
+                        .child(item.word.clone()),
+                );
+            }
+            row
+        };
+
+        let indexed: Vec<(usize, &flashrail_core::ai::catalog::EffortLevel)> =
+            band.levels.iter().enumerate().collect();
+        let rows: Vec<_> = if indexed.len() >= 6 {
+            let split = indexed.len().div_ceil(2);
+            vec![make_row(&indexed[..split]), make_row(&indexed[split..])]
+        } else {
+            vec![make_row(&indexed)]
+        };
+
+        Some(
+            div()
+                .id("ask-effort-band")
+                .debug_selector(|| "ask-effort-band".to_string())
+                .track_focus(&picker.band_focus)
+                .flex_none()
+                .px(px(ROW_INSET + INSET))
+                .py(px(BAND_PAD_Y))
+                .border_t_1()
+                .border_color(theme::hairline(t.light))
+                .flex()
+                .flex_col()
+                .gap(px(BAND_GAP))
+                .child(
+                    div()
+                        .h(px(BAND_HEAD_HEIGHT))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .text_size(px(SMALL_TEXT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_muted)
+                        .child(BAND_TITLE),
+                )
+                .child(div().flex().flex_col().gap(px(BAND_GAP)).children(rows))
+                .child(
+                    div()
+                        .debug_selector(|| "ask-effort-meaning".to_string())
+                        .h(px(if compact {
+                            BAND_MEANING_ONE
+                        } else {
+                            BAND_MEANING_TWO
+                        }))
+                        .flex_none()
+                        .overflow_hidden()
+                        .when(compact, |el| el.truncate())
+                        .text_size(px(SMALL_TEXT))
+                        .line_height(px(BAND_LINE))
+                        .text_color(t.text_secondary)
+                        .child(meaning),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "ask-effort-cost".to_string())
+                        .h(px(BAND_LINE))
+                        .flex_none()
+                        .truncate()
+                        .text_size(px(SMALL_TEXT))
+                        .line_height(px(BAND_LINE))
+                        .text_color(t.text_muted)
+                        .child(cost),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn picker_row(
         &self,
         at: usize,
         row: &PickerRow,
         highlighted: bool,
+        band_focused: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
@@ -928,7 +1332,13 @@ impl AskView {
             .flex_col()
             .justify_center()
             .gap(px(LINE_GAP))
-            .when(highlighted, |row| row.bg(colours.selected))
+            .when(highlighted, |row| {
+                row.bg(if band_focused {
+                    colours.selected.opacity(0.4)
+                } else {
+                    colours.selected
+                })
+            })
             .when(pickable && !highlighted && hovered, |row| row.bg(theme::fill_1(t.light)))
             .on_hover(cx.listener(move |view, over: &bool, _, cx| {
                 guard("ask picker row hover", || view.set_hovered(key.clone(), *over, cx))

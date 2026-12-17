@@ -4,15 +4,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flashrail_core::ai::approval::Asking;
+use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::{
-    words, Access, ChoiceGroup, Choices, Fix, FixAction, Group, Health, KeyCheck, ModelOffer,
-    PlanChoice, Service, Spending, Standing, Tone, Verdict, Who,
+    words, Access, ChoiceGroup, Choices, EffortBand, EffortLevel, Fix, FixAction, Group, Health,
+    KeyCheck, ModelOffer, PlanChoice, Service, Spending, Standing, Tone, Verdict, Who,
 };
-use flashrail_core::ai::chat::{AiDone, AiSaid, Finished, Summary, Turn};
+use flashrail_core::ai::chat::{
+    AiDone, AiNoted, AiSaid, AiThought, AiTurn, Finished, Noted, Spent, Summary, Thought, Turn,
+    TurnBegun,
+};
+use flashrail_core::ai::openai::Attached;
 use flashrail_core::commands::ai::AskOpen;
 use flashrail_core::launcher::chip::Asker;
 use flashrail_core::presenter::Look;
 use flashrail_native::ui::ask::brain::{AskBrain, AskCall, FakeAskBrain};
+use flashrail_native::ui::ask::chip::chip_style;
 use flashrail_native::ui::ask::events::{AskChanges, AskStreamEvent};
 use flashrail_native::ui::ask::{intercept_ask_keys, AskView};
 use flashrail_native::ui::brain::FakeBrain;
@@ -235,8 +241,15 @@ fn changes(view: &Entity<AskView>, vcx: &mut VisualTestContext, stream: Vec<AskS
 fn sent(fake: &FakeAskBrain) -> Vec<AskCall> {
     fake.calls()
         .into_iter()
-        .filter(|call| matches!(call, AskCall::Ask(_) | AskCall::FollowUp(_)))
+        .filter(|call| matches!(call, AskCall::Ask(..) | AskCall::FollowUp(..)))
         .collect()
+}
+
+fn turn_begin(fake: &FakeAskBrain, conversation: &str) -> AskStreamEvent {
+    AskStreamEvent::Turn(TurnBegun {
+        token: fake.last_token(),
+        conversation: conversation.into(),
+    })
 }
 
 fn banner_words(view: &Entity<AskView>, vcx: &mut VisualTestContext) -> Option<String> {
@@ -335,9 +348,17 @@ fn send_reads_the_open_conversations_standing_not_the_default(cx: &mut TestAppCo
     assert!(!view.read_with(vcx, |v, _| v.send_block()));
     compose(&view, vcx, "next question");
     press(vcx, "enter");
-    assert_eq!(sent(&fake), [AskCall::FollowUp("next question".into())]);
+    assert_eq!(
+        sent(&fake),
+        [AskCall::FollowUp(fake.last_token(), "c1".into(), "next question".into())]
+    );
 
-    changes(&view, vcx, vec![AskStreamEvent::Done(Finished::default())], false);
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Done(Finished::default())],
+        false,
+    );
     {
         let mut ready = fake.ready.lock().unwrap();
         ready.ready = true;
@@ -362,9 +383,17 @@ fn a_removed_key_blocks_send_and_a_retired_model_does_not(cx: &mut TestAppContex
     assert_eq!(banner_words(&view, vcx).as_deref(), Some("Retired sentence"));
     compose(&view, vcx, "still there?");
     press(vcx, "enter");
-    assert_eq!(sent(&fake), [AskCall::FollowUp("still there?".into())]);
+    assert_eq!(
+        sent(&fake),
+        [AskCall::FollowUp(fake.last_token(), "c1".into(), "still there?".into())]
+    );
 
-    changes(&view, vcx, vec![AskStreamEvent::Done(Finished::default())], false);
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Done(Finished::default())],
+        false,
+    );
     *fake.conversations.lock().unwrap() =
         vec![chat("c1", 10, true, standing(Health::KeyRemoved, true, fixes()))];
     changes(&view, vcx, Vec::new(), true);
@@ -455,7 +484,10 @@ fn picker_escape_does_not_stop_the_answer(cx: &mut TestAppContext) {
     assert!(picker_open(&view, vcx));
     press(vcx, "escape");
     assert!(!picker_open(&view, vcx));
-    assert!(!fake.calls().contains(&AskCall::Stop));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::Stop | AskCall::StopTurn(_))));
     assert!(view.read_with(vcx, |v, _| v.streaming));
 }
 
@@ -581,7 +613,15 @@ fn the_error_banner_hides_only_for_a_fact_this_turn_taught(cx: &mut TestAppConte
     let mut taught = standing(Health::DailyLimit, false, fixes());
     taught.learned_at = Some(now() + 5);
     *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, taught)];
-    changes(&view, vcx, vec![AskStreamEvent::Failed("Too many requests".into())], false);
+    changes(
+        &view,
+        vcx,
+        vec![
+            turn_begin(&fake, "c1"),
+            AskStreamEvent::Failed("Too many requests".into()),
+        ],
+        false,
+    );
     assert_eq!(banner_words(&view, vcx).as_deref(), Some("DailyLimit sentence"));
     assert!(vcx.debug_bounds("ask-error-banner").is_none());
 
@@ -705,7 +745,15 @@ fn a_404_on_a_retired_model_shows_one_banner(cx: &mut TestAppContext) {
     let mut retired = standing(Health::Retired, false, fixes());
     retired.learned_at = Some(now() + 5);
     *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, retired)];
-    changes(&view, vcx, vec![AskStreamEvent::Failed("404 model not found".into())], false);
+    changes(
+        &view,
+        vcx,
+        vec![
+            turn_begin(&fake, "c1"),
+            AskStreamEvent::Failed("404 model not found".into()),
+        ],
+        false,
+    );
     assert!(vcx.debug_bounds("ask-banner").is_some());
     assert!(vcx.debug_bounds("ask-error-banner").is_none());
 }
@@ -723,7 +771,12 @@ fn the_rail_foot_moves_after_an_answer(cx: &mut TestAppContext) {
     compose(&view, vcx, "a question");
     press(vcx, "enter");
     fake.spending.lock().unwrap().rail_foot = "This month: about 2¢".into();
-    changes(&view, vcx, vec![AskStreamEvent::Done(Finished::default())], false);
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Done(Finished::default())],
+        false,
+    );
     assert_eq!(
         view.read_with(vcx, |v, _| v.spending.rail_foot.clone()),
         "This month: about 2¢"
@@ -841,7 +894,7 @@ fn a_key_from_the_launcher_is_never_sent(cx: &mut TestAppContext) {
     launcher.typed(&key);
     launcher.pressed("tab");
     let calls = launcher.brain.fake_ask().calls();
-    assert!(!calls.iter().any(|call| matches!(call, AskCall::Ask(_) | AskCall::FollowUp(_))));
+    assert!(!calls.iter().any(|call| matches!(call, AskCall::Ask(..) | AskCall::FollowUp(..))));
     let error = launcher.view.read_with(launcher.cx, |view, cx| {
         view.answer_view().and_then(|answer| answer.read(cx).error.clone())
     });
@@ -850,7 +903,7 @@ fn a_key_from_the_launcher_is_never_sent(cx: &mut TestAppContext) {
     launcher.typed(&format!("again {key}"));
     launcher.pressed("enter");
     let calls = launcher.brain.fake_ask().calls();
-    assert!(!calls.iter().any(|call| matches!(call, AskCall::Ask(_) | AskCall::FollowUp(_))));
+    assert!(!calls.iter().any(|call| matches!(call, AskCall::Ask(..) | AskCall::FollowUp(..))));
     let status = launcher
         .view
         .read_with(launcher.cx, |view, _| view.status().to_string());
@@ -1168,7 +1221,15 @@ fn a_later_error_shows_beside_a_taught_banner(cx: &mut TestAppContext) {
     );
     taught.learned_at = Some(now() + 5);
     *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, taught)];
-    changes(&view, vcx, vec![AskStreamEvent::Failed("Out of credit".into())], false);
+    changes(
+        &view,
+        vcx,
+        vec![
+            turn_begin(&fake, "c1"),
+            AskStreamEvent::Failed("Out of credit".into()),
+        ],
+        false,
+    );
     assert!(vcx.debug_bounds("ask-error-banner").is_none());
     *fake.open_url_result.lock().unwrap() = Err("The link did not open".into());
     click(vcx, "ask-banner-btn-0");
@@ -1218,7 +1279,12 @@ fn the_picker_reads_its_choices_again_at_turn_end(cx: &mut TestAppContext) {
             .count()
     };
     let before = asked(&fake);
-    changes(&view, vcx, vec![AskStreamEvent::Done(Finished::default())], false);
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Done(Finished::default())],
+        false,
+    );
     assert!(asked(&fake) > before);
 }
 
@@ -1246,4 +1312,842 @@ fn a_refused_launcher_follow_up_is_said_once(cx: &mut TestAppContext) {
         view.answer_view().and_then(|answer| answer.read(cx).error.clone())
     });
     assert_eq!(error, None);
+}
+
+fn effort_band(shown: Option<Effort>, usual: Option<Effort>) -> EffortBand {
+    let levels = [
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::ExtraHigh,
+        Effort::Max,
+    ]
+    .into_iter()
+    .map(|effort| EffortLevel {
+        effort,
+        word: words::effort_word(effort),
+        meaning: if usual == Some(effort) {
+            format!("{}{}", words::usual_prefix(), words::effort_meaning(effort))
+        } else {
+            words::effort_meaning(effort)
+        },
+    })
+    .collect();
+    EffortBand {
+        levels,
+        shown,
+        usual,
+        cost: "On the free plan, more thinking only takes longer.".into(),
+        none_chosen: words::effort_none_chosen("Google"),
+    }
+}
+
+fn two_exchanges() -> Vec<Turn> {
+    vec![
+        Turn {
+            role: "user".into(),
+            text: "first question".into(),
+            attachments: vec![Attached {
+                name: "big.png".into(),
+                kind: "image".into(),
+                body: String::new(),
+                bytes: 5_000_000,
+            }],
+            parts: Vec::new(),
+        },
+        Turn {
+            role: "assistant".into(),
+            text: "first answer".into(),
+            attachments: Vec::new(),
+            parts: Vec::new(),
+        },
+        Turn {
+            role: "user".into(),
+            text: "second question".into(),
+            attachments: Vec::new(),
+            parts: Vec::new(),
+        },
+        Turn {
+            role: "assistant".into(),
+            text: "second answer".into(),
+            attachments: Vec::new(),
+            parts: Vec::new(),
+        },
+    ]
+}
+
+fn hover(vcx: &mut VisualTestContext, selector: &'static str) {
+    let at = vcx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"))
+        .center();
+    vcx.simulate_mouse_move(at, None, Modifiers::none());
+    vcx.run_until_parked();
+    drawn(vcx);
+}
+
+/// The composer chip carries no outline, formats `{model} · {effort}`, keeps the effort word
+/// whole while the model name shrinks first, and opens the picker on Enter or Space when focused.
+#[gpui::test]
+fn chip_shows_effort_without_outline_and_shortens_name_first(cx: &mut TestAppContext) {
+    let style = chip_style();
+    assert!(!style.has_outline, "composer chip must not draw an outline");
+    assert!(!style.has_border, "composer chip must not draw a border");
+    assert!(style.hover_fill && style.focus_fill);
+
+    let (view, vcx, _) = open(cx, |fake| {
+        let mut c = chat("c1", 10, true, works());
+        if let Some(w) = c.who.as_mut() {
+            w.model_name = "Very Long Model Name For Truncation Check Preview".into();
+            w.effort = "Extra high".into();
+        }
+        *fake.conversations.lock().unwrap() = vec![c];
+        *fake.turns.lock().unwrap() = spoken();
+        *fake.choices.lock().unwrap() = three();
+    });
+
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.whom()),
+        "Very Long Model Name For Truncation Check Preview \u{b7} Extra high"
+    );
+    let chip_bounds = vcx.debug_bounds("ask-whom-chip").expect("chip drawn");
+    let model_bounds = vcx.debug_bounds("ask-whom-model").expect("model span drawn");
+    let effort_bounds = vcx.debug_bounds("ask-whom-effort").expect("effort span drawn");
+    assert!(
+        effort_bounds.right() <= chip_bounds.right(),
+        "effort span must fit inside chip: {effort_bounds:?} in {chip_bounds:?}"
+    );
+    assert!(
+        model_bounds.right() <= effort_bounds.left(),
+        "model span sits before effort span"
+    );
+
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.focus_chip(window, cx)));
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(picker_open(&view, vcx), "Enter on focused chip opens picker");
+    press(vcx, "escape");
+    assert!(!picker_open(&view, vcx));
+
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.focus_chip(window, cx)));
+    vcx.run_until_parked();
+    press(vcx, "space");
+    assert!(picker_open(&view, vcx), "Space on focused chip opens picker");
+}
+
+/// The effort band renders only when the model offers levels, clicks choose without closing,
+/// and mid-turn effort changes show "Applies from your next message." while model picks wait.
+#[gpui::test]
+fn effort_band_shows_only_with_levels_and_keeps_picker_open_on_click(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        one_open_chat(fake, works());
+        *fake.choices.lock().unwrap() = three();
+    });
+    press(vcx, "ctrl-m");
+    assert!(
+        vcx.debug_bounds("ask-effort-band").is_none(),
+        "no band when model offers no levels"
+    );
+    press(vcx, "escape");
+
+    fake.choices.lock().unwrap().effort = Some(effort_band(Some(Effort::Medium), Some(Effort::Medium)));
+    press(vcx, "ctrl-m");
+    assert!(vcx.debug_bounds("ask-effort-band").is_some(), "band is drawn");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.picker_effort_meaning()),
+        Some(format!(
+            "{}{}",
+            words::usual_prefix(),
+            words::effort_meaning(Effort::Medium)
+        ))
+    );
+    click(vcx, "ask-effort-high");
+    assert!(picker_open(&view, vcx), "clicking effort keeps picker open");
+    assert!(fake
+        .calls()
+        .contains(&AskCall::SetEffort(Some("c1".into()), Some(Effort::High))));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.picker_effort_cost()),
+        Some("On the free plan, more thinking only takes longer.".into())
+    );
+    press(vcx, "escape");
+
+    compose(&view, vcx, "mid turn question");
+    press(vcx, "enter");
+    assert!(view.read_with(vcx, |v, _| v.streaming));
+    press(vcx, "ctrl-m");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.picker_footer()),
+        Some(words::footer_this_chat()),
+        "footer only says wait after a model pick"
+    );
+    click(vcx, "ask-effort-max");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.picker_effort_cost()),
+        Some(words::effort_pending())
+    );
+    assert!(fake
+        .calls()
+        .contains(&AskCall::SetEffort(Some("c1".into()), Some(Effort::Max))));
+    click(vcx, "ask-picker-row-0");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.picker_footer()),
+        Some(words::wait_to_switch())
+    );
+}
+
+/// R-B31: Down moves the model highlight off the current model, Tab moves focus to the band,
+/// Right chooses the next level, Up/Down do nothing in the band, and Enter closes without
+/// switching models or opening Settings.
+#[gpui::test]
+fn effort_band_keyboard_down_tab_right_enter_does_not_switch_model(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        one_open_chat(fake, works());
+        let mut c = three();
+        c.effort = Some(effort_band(Some(Effort::Medium), Some(Effort::Medium)));
+        *fake.choices.lock().unwrap() = c;
+    });
+    press(vcx, "ctrl-m");
+    assert_eq!(highlighted(&view, vcx).as_deref(), Some("m-a"));
+    press(vcx, "down");
+    assert_eq!(highlighted(&view, vcx).as_deref(), Some("m-c"));
+    press(vcx, "tab");
+    let stop = vcx.update(|window, cx| view.read(cx).picker_stop(window));
+    assert_eq!(stop, Some("band"));
+    press(vcx, "right");
+    press(vcx, "up");
+    press(vcx, "down");
+    assert_eq!(highlighted(&view, vcx).as_deref(), Some("m-c"));
+    press(vcx, "enter");
+
+    assert!(!picker_open(&view, vcx), "Enter in band closes picker");
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::Switch(..))));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::OpenSettings(_))));
+    let effort_calls: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, AskCall::SetEffort(..)))
+        .collect();
+    assert_eq!(
+        effort_calls,
+        vec![AskCall::SetEffort(Some("c1".into()), Some(Effort::High))]
+    );
+}
+
+/// R-B36: Only one `ai_set_effort` call is in flight at a time; rapid Right presses advance
+/// immediately in the band and coalesce to the last level pressed.
+#[gpui::test]
+fn effort_choices_are_serialized_in_flight_and_rapid_right_lands_on_last(cx: &mut TestAppContext) {
+    let (gate, held) = async_channel::bounded::<()>(1);
+    let (view, vcx, fake) = open(cx, |fake| {
+        one_open_chat(fake, works());
+        let mut c = three();
+        c.effort = Some(effort_band(Some(Effort::Low), Some(Effort::Medium)));
+        *fake.choices.lock().unwrap() = c;
+        *fake.effort_held.lock().unwrap() = Some(held);
+    });
+    press(vcx, "ctrl-m");
+    press(vcx, "tab");
+    press(vcx, "right");
+    press(vcx, "right");
+    press(vcx, "right");
+
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.picker_effort_shown()),
+        Some(Effort::ExtraHigh)
+    );
+    let in_flight: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, AskCall::SetEffort(..)))
+        .collect();
+    assert_eq!(
+        in_flight,
+        vec![AskCall::SetEffort(Some("c1".into()), Some(Effort::Medium))],
+        "only one ai_set_effort may be in flight at once"
+    );
+
+    *fake.effort_held.lock().unwrap() = None;
+    let _ = gate.try_send(());
+    vcx.run_until_parked();
+    let all: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, AskCall::SetEffort(..)))
+        .collect();
+    assert_eq!(
+        all,
+        vec![
+            AskCall::SetEffort(Some("c1".into()), Some(Effort::Medium)),
+            AskCall::SetEffort(Some("c1".into()), Some(Effort::ExtraHigh)),
+        ]
+    );
+}
+
+/// Again appears only on the last answer, replaces in place without duplicating the question,
+/// restores the old answer on 429, and Retry repeats Again without a duplicate FollowUp (R-B47).
+#[gpui::test]
+fn again_appears_only_on_last_answer_replaces_in_place_and_retries_without_duplicate(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, works())];
+        *fake.turns.lock().unwrap() = two_exchanges();
+    });
+
+    hover(vcx, "ask-turn-1");
+    assert_eq!(view.read_with(vcx, |v, _| v.hovered_turn()), Some(1));
+    assert!(vcx.debug_bounds("ask-turn-copy-1").is_some());
+    assert!(
+        vcx.debug_bounds("ask-turn-again-1").is_none(),
+        "earlier answer must not show Again"
+    );
+
+    hover(vcx, "ask-turn-3");
+    assert_eq!(view.read_with(vcx, |v, _| v.hovered_turn()), Some(3));
+    assert!(vcx.debug_bounds("ask-turn-copy-3").is_some());
+    assert!(vcx.debug_bounds("ask-turn-again-3").is_some());
+
+    click(vcx, "ask-turn-again-3");
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::Again(_, id) if id == "c1")));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::FollowUp(..))));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.turns.len()),
+        3,
+        "old answer set aside, no duplicate user question added"
+    );
+
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Failed("429 Too Many Requests".into())],
+        false,
+    );
+    view.read_with(vcx, |v, _| {
+        assert_eq!(v.turns.len(), 4, "failed Again restores old answer");
+        assert_eq!(v.turns[3].text, "second answer");
+    });
+    assert!(vcx.debug_bounds("ask-retry-btn").is_some());
+
+    click(vcx, "ask-retry-btn");
+    let again_count = fake
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, AskCall::Again(_, id) if id == "c1"))
+        .count();
+    assert_eq!(again_count, 2, "Retry after failed Again calls ai_again");
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::FollowUp(..))));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.turns.iter().filter(|t| t.role == "user").count()),
+        2,
+        "still only two user questions"
+    );
+}
+
+/// Your message shows Copy and Edit on hover; Edit shows the replaces-many helper and dropped
+/// attachment note, screens keys, supports Up in an empty composer, Shift+Enter, Escape,
+/// composer focus isolation, draft preservation when a turn starts, and inline error on failure.
+#[gpui::test]
+fn user_message_copy_edit_up_key_editor_controls_and_failed_edit(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, works())];
+        *fake.turns.lock().unwrap() = two_exchanges();
+    });
+
+    hover(vcx, "ask-user-turn-0");
+    assert_eq!(view.read_with(vcx, |v, _| v.hovered_turn()), Some(0));
+    assert!(vcx.debug_bounds("ask-user-copy-0").is_some());
+    assert!(vcx.debug_bounds("ask-user-edit-0").is_some());
+    click(vcx, "ask-user-copy-0");
+    let clip = vcx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(clip.as_deref(), Some("first question"));
+
+    hover(vcx, "ask-user-turn-0");
+    assert_eq!(view.read_with(vcx, |v, _| v.hovered_turn()), Some(0));
+    click(vcx, "ask-user-edit-0");
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.editor_helper()),
+        Some(words::edit_replaces())
+    );
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.editor_dropped_attachments()),
+        vec![words::edit_drops_attachment("big.png")]
+    );
+
+    // Key pasted in editor is screened and refused inline without sending.
+    let secret = google_key('z');
+    vcx.simulate_input(&format!(" {secret}"));
+    vcx.run_until_parked();
+    press(vcx, "enter");
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::Edit(..))));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.editor_helper()),
+        Some(words::pasted_key(Service::Google))
+    );
+
+    press(vcx, "escape");
+    assert!(!view.read_with(vcx, |v, _| v.editor_open()));
+    assert!(composer_focused(&view, vcx));
+
+    // Up in an empty composer opens the editor on the last user message (no replaces-many line).
+    press(vcx, "up");
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    assert_eq!(
+        view.read_with(vcx, |v, cx| v.editor_text(cx)).as_deref(),
+        Some("second question")
+    );
+    assert_eq!(view.read_with(vcx, |v, _| v.editor_helper()), None);
+
+    // Shift+Enter inserts a newline without sending.
+    press(vcx, "shift-enter");
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    assert!(view
+        .read_with(vcx, |v, cx| v.editor_text(cx))
+        .unwrap()
+        .contains('\n'));
+    vcx.simulate_input("line two");
+    vcx.run_until_parked();
+
+    // Clicking composer while editor is open lets composer own Enter and closes editor keeping text.
+    compose(&view, vcx, "from composer");
+    press(vcx, "enter");
+    assert!(!view.read_with(vcx, |v, _| v.editor_open()));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.editor_draft().map(str::to_string)).as_deref(),
+        Some("second question\nline two")
+    );
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::FollowUp(_, id, q) if id == "c1" && q == "from composer")));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::Edit(..))));
+
+    // Finish that follow-up, then submit an Edit that fails: conversation is restored,
+    // editor reopens with edited text and inline error, and no error banner / Retry shows.
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Done(Finished::default())],
+        false,
+    );
+    *fake.turns.lock().unwrap() = two_exchanges();
+    vcx.update(|_, cx| view.update(cx, |v, _| v.turns = two_exchanges()));
+    drawn(vcx);
+    press(vcx, "up");
+    vcx.simulate_input(" revised");
+    vcx.run_until_parked();
+    let edited_expected = view.read_with(vcx, |v, cx| v.editor_text(cx)).unwrap();
+    press(vcx, "enter");
+    assert!(fake.calls().iter().any(|call| matches!(
+        call,
+        AskCall::Edit(_, id, 0, exp, txt)
+            if id == "c1" && exp == "second question" && txt == &edited_expected
+    )));
+
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Failed("Edit failed".into())],
+        false,
+    );
+    assert!(view.read_with(vcx, |v, _| v.editor_open()), "failed Edit reopens editor");
+    assert_eq!(
+        view.read_with(vcx, |v, cx| v.editor_text(cx)).as_deref(),
+        Some(edited_expected.as_str())
+    );
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.editor_helper()).as_deref(),
+        Some("Edit failed")
+    );
+    assert!(
+        vcx.debug_bounds("ask-error-banner").is_none(),
+        "failed Edit shows its error only in the editor, with no Retry banner"
+    );
+    assert_eq!(view.read_with(vcx, |v, _| v.turns.len()), 4);
+}
+
+/// R-B17: Opening the editor with Up when a long answer pushed the user bubble off screen
+/// scrolls the editor back inside the transcript's visible bounds.
+#[gpui::test]
+fn opening_editor_with_up_scrolls_it_into_view(cx: &mut TestAppContext) {
+    let long_answer = (0..60)
+        .map(|i| format!("Paragraph {i}: filler line to push the transcript far past one viewport."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (view, vcx, _) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, works())];
+        *fake.turns.lock().unwrap() = vec![
+            Turn {
+                role: "user".into(),
+                text: "question at the top".into(),
+                attachments: Vec::new(),
+                parts: Vec::new(),
+            },
+            Turn {
+                role: "assistant".into(),
+                text: long_answer,
+                attachments: Vec::new(),
+                parts: Vec::new(),
+            },
+        ];
+    });
+    vcx.update(|_, cx| view.update(cx, |v, cx| v.scroll_by(10_000.0, cx)));
+    drawn(vcx);
+
+    let vp = vcx.debug_bounds("ask-transcript").expect("transcript drawn");
+    let bubble = vcx.debug_bounds("ask-user-turn-0").expect("user turn drawn");
+    assert!(
+        bubble.top() < vp.top(),
+        "user bubble must start scrolled off screen before Up: {bubble:?} vs {vp:?}"
+    );
+
+    press(vcx, "up");
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    let vp = vcx.debug_bounds("ask-transcript").expect("transcript drawn");
+    let editor = vcx.debug_bounds("ask-edit-box").expect("editor drawn");
+    assert!(
+        editor.top() >= vp.top() && editor.bottom() <= vp.bottom(),
+        "editor must scroll inside transcript visible bounds: {editor:?} vs {vp:?}"
+    );
+}
+
+/// R-B38 (views): Two views sharing one bus each see only their own turn block; an approval
+/// card raised with no turn running still draws in AI Chat.
+#[gpui::test]
+fn two_views_on_one_bus_isolate_their_turn_blocks_and_cards_draw_outside_blocks(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let look = Look::of(&flashrail_core::preferences::Appearance::default());
+        flashrail_native::ui::theme::apply(look, Default::default(), cx);
+    });
+    let fake = Arc::new(FakeAskBrain::new());
+    *fake.publish_turn.lock().unwrap() = false;
+    let look = Look::of(&flashrail_core::preferences::Appearance::default());
+    let face = flashrail_native::ui::theme::typeface(look.font, Default::default());
+
+    let brain1: Arc<dyn AskBrain> = fake.clone();
+    let w1 = cx.add_window(|window, cx| AskView::new(brain1, look, face.clone(), false, window, cx));
+    let v1 = w1.root(cx).unwrap();
+    let ev1 = brain1_events(&fake);
+    cx.update(|cx| v1.update(cx, |v, _| v.set_events(ev1.clone())));
+
+    let brain2: Arc<dyn AskBrain> = fake.clone();
+    let w2 = cx.add_window(|window, cx| AskView::new(brain2, look, face, false, window, cx));
+    let v2 = w2.root(cx).unwrap();
+    let ev2 = brain1_events(&fake);
+    cx.update(|cx| v2.update(cx, |v, _| v.set_events(ev2.clone())));
+    cx.run_until_parked();
+
+    cx.update(|cx| v1.update(cx, |v, cx| v.ask("First view question".into(), cx)));
+    let t1 = fake.last_token();
+    fake.bus.publish::<AiTurn>(TurnBegun {
+        token: t1,
+        conversation: "c1".into(),
+    });
+    fake.bus.publish::<AiSaid>("Kept from view one.".into());
+    cx.update(|cx| {
+        v1.update(cx, |v, cx| v.apply_changes(ev1.take(), cx));
+        v2.update(cx, |v, cx| v.apply_changes(ev2.take(), cx));
+    });
+
+    cx.update(|cx| v2.update(cx, |v, cx| v.ask("Second view question".into(), cx)));
+    let t2 = fake.last_token();
+    fake.bus.publish::<AiNoted>(Noted {
+        words: words::stopped_asked(),
+    });
+    fake.bus.publish::<AiDone>(Finished::default());
+    fake.bus.publish::<AiTurn>(TurnBegun {
+        token: t2,
+        conversation: "c2".into(),
+    });
+    fake.bus.publish::<AiSaid>("Whole answer for view two.".into());
+    fake.bus.publish::<AiDone>(Finished::default());
+
+    cx.update(|cx| {
+        v1.update(cx, |v, cx| v.apply_changes(ev1.take(), cx));
+        v2.update(cx, |v, cx| v.apply_changes(ev2.take(), cx));
+    });
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let one = v1.read(cx);
+        assert_eq!(one.answer_text().as_deref(), Some("Kept from view one."));
+        assert_eq!(one.turn_notes(), &[words::stopped_asked()]);
+        assert_eq!(one.conversation_id().as_deref(), Some("c1"));
+        let two = v2.read(cx);
+        assert_eq!(two.answer_text().as_deref(), Some("Whole answer for view two."));
+        assert!(two.turn_notes().is_empty());
+        assert_eq!(two.conversation_id().as_deref(), Some("c2"));
+    });
+
+    // Approval card arriving with no turn running still renders.
+    let mut vcx1 = VisualTestContext::from_window(w1.into(), cx);
+    vcx1.update(|_, cx| {
+        v1.update(cx, |v, cx| {
+            v.apply_changes(
+                AskChanges {
+                    stream: vec![AskStreamEvent::Asking(Some(card()))],
+                    preferences: None,
+                    system_settings: None,
+                    catalog: None,
+                },
+                cx,
+            )
+        })
+    });
+    drawn(&mut vcx1);
+    assert!(vcx1.debug_bounds("ask-approval-card").is_some());
+}
+
+fn brain1_events(fake: &FakeAskBrain) -> Arc<flashrail_native::ui::ask::events::AskEvents> {
+    flashrail_native::ui::ask::events::AskEvents::subscribe(&fake.bus)
+}
+
+/// R-B39 + R-B44: `shown_chat` owns identity across external opens, restarts via `ai_opened`,
+/// deleting the shown chat, and a late `ai_opened` resolving after `AiTurn`.
+#[gpui::test]
+fn shown_chat_owns_identity_across_external_open_restart_delete_and_late_opened(
+    cx: &mut TestAppContext,
+) {
+    // 1. Restart via `ai_opened`, picking a model names "c1", not None.
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![
+            chat("c1", 10, true, works()),
+            chat("c2", 20, false, works()),
+        ];
+        *fake.turns.lock().unwrap() = spoken();
+        *fake.choices.lock().unwrap() = three();
+    });
+    assert_eq!(view.read_with(vcx, |v, _| v.conversation_id()).as_deref(), Some("c1"));
+    press(vcx, "ctrl-m");
+    press(vcx, "enter");
+    assert!(fake
+        .calls()
+        .contains(&AskCall::Switch(Some("c1".into()), "google".into(), "m-a".into())));
+
+    // 2. Another surface opens c2 and reloads the list: title and next follow-up still name c1.
+    *fake.conversations.lock().unwrap() = vec![
+        chat("c1", 10, false, works()),
+        chat("c2", 5, true, works()),
+    ];
+    changes(&view, vcx, Vec::new(), true);
+    assert_eq!(view.read_with(vcx, |v, _| v.chat_title().to_string()), "Chat c1");
+    compose(&view, vcx, "stay on c1");
+    press(vcx, "enter");
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::FollowUp(_, id, q) if id == "c1" && q == "stay on c1")));
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Done(Finished::default())],
+        false,
+    );
+
+    // 3. Deleting the shown chat clears shown_chat, so picking a model switches the default (None).
+    vcx.update(|_, cx| view.update(cx, |v, cx| v.press_bin("c1".into(), cx)));
+    vcx.update(|_, cx| view.update(cx, |v, cx| v.press_bin("c1".into(), cx)));
+    vcx.run_until_parked();
+    drawn(vcx);
+    assert_eq!(view.read_with(vcx, |v, _| v.conversation_id()), None);
+    press(vcx, "ctrl-m");
+    press(vcx, "enter");
+    assert!(fake
+        .calls()
+        .contains(&AskCall::Switch(None, "google".into(), "m-a".into())));
+
+    // 4. Held `ai_opened` resolving "old" after `AiTurn(token, "new")` leaves follow-up naming "new".
+    let (gate, held) = async_channel::bounded::<()>(1);
+    let (view2, vcx2, fake2) = open(cx, |fake| {
+        *fake.opened_held.lock().unwrap() = Some(held);
+        *fake.opened_result.lock().unwrap() = Some((Some("old".into()), spoken(), Spent::default()));
+        *fake.ask_conversation.lock().unwrap() = Some("new".into());
+    });
+    vcx2.update(|window, cx| {
+        view2.update(cx, |v, cx| {
+            v.apply_intent(AskOpen::Ask("first in new".into()), window, cx)
+        })
+    });
+    vcx2.run_until_parked();
+    changes(
+        &view2,
+        vcx2,
+        vec![
+            turn_begin(&fake2, "new"),
+            AskStreamEvent::Said("Answer.".into()),
+            AskStreamEvent::Done(Finished::default()),
+        ],
+        false,
+    );
+    let _ = gate.try_send(());
+    vcx2.run_until_parked();
+    drawn(vcx2);
+    assert_eq!(
+        view2.read_with(vcx2, |v, _| v.conversation_id()).as_deref(),
+        Some("new")
+    );
+    compose(&view2, vcx2, "follow up in new");
+    press(vcx2, "enter");
+    assert!(fake2.calls().iter().any(
+        |call| matches!(call, AskCall::FollowUp(_, id, q) if id == "new" && q == "follow up in new")
+    ));
+}
+
+/// R-B45: Retry reads `ai_transcript_of(id)`: if the question was not stored it sends FollowUp
+/// without touching earlier answers; if it was stored it sends Again with no second FollowUp.
+#[gpui::test]
+fn retry_checks_stored_transcript_before_deciding_follow_up_or_again(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        one_open_chat(fake, works());
+        fake.transcripts
+            .lock()
+            .unwrap()
+            .insert("c1".into(), Some((spoken(), Spent::default())));
+    });
+    *fake.turn_result.lock().unwrap() = Err("Send gate closed".into());
+    compose(&view, vcx, "unsaved question");
+    press(vcx, "enter");
+    assert!(vcx.debug_bounds("ask-retry-btn").is_some());
+
+    *fake.turn_result.lock().unwrap() = Ok(String::new());
+    click(vcx, "ask-retry-btn");
+    let followups: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, AskCall::FollowUp(_, id, q) if id == "c1" && q == "unsaved question"))
+        .collect();
+    assert_eq!(followups.len(), 2, "unsaved follow-up retries via FollowUp");
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::Again(..))));
+    assert_eq!(view.read_with(vcx, |v, _| v.turns[1].text.clone()), "hi");
+
+    // Now the stored transcript ends with the user question: Retry must call Again, not FollowUp.
+    let mut stored_with_user = spoken();
+    stored_with_user.push(Turn {
+        role: "user".into(),
+        text: "unsaved question".into(),
+        attachments: Vec::new(),
+        parts: Vec::new(),
+    });
+    fake.transcripts
+        .lock()
+        .unwrap()
+        .insert("c1".into(), Some((stored_with_user, Spent::default())));
+    changes(
+        &view,
+        vcx,
+        vec![turn_begin(&fake, "c1"), AskStreamEvent::Failed("Network dropped".into())],
+        false,
+    );
+    click(vcx, "ask-retry-btn");
+    assert!(fake
+        .calls()
+        .iter()
+        .any(|call| matches!(call, AskCall::Again(_, id) if id == "c1")));
+    let followups_after = fake
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, AskCall::FollowUp(..)))
+        .count();
+    assert_eq!(followups_after, 2, "stored follow-up retries via Again, not a third FollowUp");
+}
+
+/// R-B49: Clearing the queued stream between `AiTurn` and the first `AiSaid` still delivers
+/// the answer because `last_turn_seen` is preserved across `clear_stale_stream`.
+#[gpui::test]
+fn clear_stale_stream_after_ai_turn_still_delivers_the_answer(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| one_open_chat(fake, works()));
+    let ev = brain1_events(&fake);
+    vcx.update(|_, cx| view.update(cx, |v, _| v.set_events(ev)));
+
+    compose(&view, vcx, "keep listening");
+    press(vcx, "enter");
+    changes(&view, vcx, vec![turn_begin(&fake, "c1")], false);
+    vcx.update(|_, cx| view.read(cx).clear_stale_stream_for_test());
+    changes(
+        &view,
+        vcx,
+        vec![
+            AskStreamEvent::Said("Still delivered.".into()),
+            AskStreamEvent::Done(Finished::default()),
+        ],
+        false,
+    );
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.answer_text()).as_deref(),
+        Some("Still delivered.")
+    );
+}
+
+/// D-B10, D-B17, R-B43: `AiThought` draws a closed "Thought for" line and `AiNoted` draws a
+/// note line in AI Chat; the launcher's embedded answer draws neither.
+#[gpui::test]
+fn note_line_and_silent_thought_line_draw_in_chat_and_stay_out_of_launcher(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, fake) = open(cx, |fake| one_open_chat(fake, works()));
+    compose(&view, vcx, "think quietly");
+    press(vcx, "enter");
+    changes(
+        &view,
+        vcx,
+        vec![
+            turn_begin(&fake, "c1"),
+            AskStreamEvent::Thought(Thought { ms: 3_400 }),
+            AskStreamEvent::Said("Answer.".into()),
+            AskStreamEvent::Noted(Noted {
+                words: words::effort_refused("Gemini 3.8 Flash", "High", false),
+            }),
+            AskStreamEvent::Done(Finished::default()),
+        ],
+        false,
+    );
+    assert!(vcx.debug_bounds("ask-thought-line").is_some());
+    assert!(vcx.debug_bounds("ask-turn-note-0").is_some());
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.turn_notes().to_vec()),
+        vec![words::effort_refused("Gemini 3.8 Flash", "High", false)]
+    );
+
+    let mut launcher = open_over(cx, launcher_brain(|_| {}));
+    launcher.typed("quick question");
+    launcher.pressed("tab");
+    let ask = launcher.brain.fake_ask();
+    ask.bus.publish::<AiThought>(Thought { ms: 3_400 });
+    ask.bus.publish::<AiSaid>("Quick answer.".into());
+    ask.bus.publish::<AiNoted>(Noted {
+        words: words::effort_refused("Gemini 3.8 Flash", "High", false),
+    });
+    ask.bus.publish::<AiDone>(Finished::default());
+    launcher.cx.run_until_parked();
+    launcher.cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(launcher.cx.debug_bounds("ask-thought-line").is_none());
+    assert!(launcher.cx.debug_bounds("ask-turn-note-0").is_none());
 }

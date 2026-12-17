@@ -518,6 +518,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                 let _ = a_win.update(cx, |_, _, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.conversations = health_rows("c1");
+                        v.shown_chat = Some("c1".into());
                         cx.notify();
                     });
                 });
@@ -529,6 +530,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                 let _ = a_win.update(cx, |_, _, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.conversations = health_rows("c2");
+                        v.shown_chat = Some("c2".into());
                         v.turns = plain_turns();
                         cx.notify();
                     });
@@ -541,6 +543,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                 let _ = a_win.update(cx, |_, _, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.conversations = health_rows("");
+                        v.shown_chat = None;
                         v.turns.clear();
                         v.spent = Spent::default();
                         v.ready = Ready {
@@ -565,6 +568,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.ready = shot_ready();
                         v.conversations = health_rows("c1");
+                        v.shown_chat = Some("c1".into());
                         v.turns = sample_turns();
                         v.toggle_picker(false, window, cx);
                     });
@@ -658,6 +662,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                         v.spent = Spent::default();
                         v.turns.clear();
                         v.conversations.clear();
+                        v.shown_chat = None;
                         v.ready = Ready {
                             ready: false,
                             standing: Some(shot_standing(Health::NoKey, "", true)),
@@ -676,6 +681,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.ready = shot_ready();
                         v.conversations = health_rows("c3");
+                        v.shown_chat = Some("c3".into());
                         v.turns = sample_turns();
                         v.toggle_picker(false, window, cx);
                     });
@@ -688,6 +694,7 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     a_view.update(cx, |v: &mut AskView, cx| {
                         v.toggle_picker(false, window, cx);
                         v.conversations = health_rows("c1");
+                        v.shown_chat = Some("c1".into());
                         cx.notify();
                     });
                 });

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use flashrail_core::ai::chat::{Finished, Spent};
+use flashrail_core::ai::chat::{Finished, Spent, TurnBegun};
 use flashrail_core::commands::ai::AskOpen;
 use flashrail_core::presenter::Look;
 use flashrail_native::ui::ask::brain::{AskBrain, AskCall, FakeAskBrain};
@@ -35,7 +35,7 @@ fn says(view: &Entity<AskView>, vcx: &mut VisualTestContext) -> String {
     view.read_with(vcx, |v, _| v.composer_says().to_string())
 }
 
-fn finish(view: &Entity<AskView>, vcx: &mut VisualTestContext) {
+fn finish(view: &Entity<AskView>, vcx: &mut VisualTestContext, token: u64) {
     let mut done = Finished::default();
     done.spent = Spent {
         input: 900,
@@ -52,6 +52,10 @@ fn finish(view: &Entity<AskView>, vcx: &mut VisualTestContext) {
             v.apply_changes(
                 AskChanges {
                     stream: vec![
+                        AskStreamEvent::Turn(TurnBegun {
+                            token,
+                            conversation: "c1".into(),
+                        }),
                         AskStreamEvent::Said("Done.".into()),
                         AskStreamEvent::Done(done),
                     ],
@@ -70,7 +74,7 @@ fn finish(view: &Entity<AskView>, vcx: &mut VisualTestContext) {
 /// says it is waiting and offers Esc and a stop button instead; after, it takes a follow-up.
 #[gpui::test]
 fn the_composer_says_what_it_takes_and_what_enter_or_esc_will_do(cx: &mut TestAppContext) {
-    let (view, vcx, _) = open(cx);
+    let (view, vcx, fake) = open(cx);
     drawn(vcx);
     assert_eq!(says(&view, vcx), "Ask anything...");
     assert!(vcx.debug_bounds("ask-send-btn").is_some());
@@ -86,7 +90,7 @@ fn the_composer_says_what_it_takes_and_what_enter_or_esc_will_do(cx: &mut TestAp
     assert!(vcx.debug_bounds("ask-stop-btn").is_some());
     assert!(vcx.debug_bounds("ask-send-btn").is_none());
 
-    finish(&view, vcx);
+    finish(&view, vcx, fake.last_token());
     drawn(vcx);
     assert_eq!(says(&view, vcx), "Ask a follow-up...");
     assert!(vcx.debug_bounds("ask-send-btn").is_some());
@@ -99,12 +103,12 @@ fn the_composer_says_what_it_takes_and_what_enter_or_esc_will_do(cx: &mut TestAp
 /// The tally's card says how many tokens the chat used before what a token is.
 #[gpui::test]
 fn the_tally_card_says_the_tokens_first(cx: &mut TestAppContext) {
-    let (view, vcx, _) = open(cx);
+    let (view, vcx, fake) = open(cx);
     vcx.update(|window, cx| {
         view.update(cx, |v, cx| v.apply_intent(AskOpen::Ask("How big is it?".into()), window, cx))
     });
     vcx.run_until_parked();
-    finish(&view, vcx);
+    finish(&view, vcx, fake.last_token());
     let card = view.read_with(vcx, |v, _| v.tally_card());
     assert!(
         card.iter().any(|line| line

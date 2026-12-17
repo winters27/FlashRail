@@ -34,6 +34,11 @@ fn ready_brain() -> Arc<FakeBrain> {
     }));
     *brain
         .fake_ask()
+        .ask_conversation
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some("c7".into());
+    *brain
+        .fake_ask()
         .conversations
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = vec![Summary {
@@ -113,7 +118,13 @@ fn tab_answers_in_the_launcher_and_opens_no_window(cx: &mut TestAppContext) {
     let mut launcher = open_over(cx, ready_brain());
     asked(&mut launcher, QUESTION);
     assert!(in_answer(&mut launcher), "Tab with words did not answer in place");
-    assert_eq!(ask_calls(&launcher), [AskCall::Ask(QUESTION.into())]);
+    assert!(
+        ask_calls(&launcher)
+            .iter()
+            .any(|call| matches!(call, AskCall::Ask(_, q) if q == QUESTION)),
+        "{:?}",
+        ask_calls(&launcher)
+    );
     assert!(
         !launcher
             .calls()
@@ -187,14 +198,16 @@ fn enter_with_words_asks_them_next(cx: &mut TestAppContext) {
     assert!(
         !ask_calls(&launcher)
             .iter()
-            .any(|call| matches!(call, AskCall::FollowUp(_))),
+            .any(|call| matches!(call, AskCall::FollowUp(..))),
         "a follow-up was asked while the answer still arrived"
     );
     assert_eq!(status(&mut launcher), why_not(moment(&mut launcher)));
     assert_eq!(launcher.query(), "and how old is it");
     arrives(&mut launcher, ANSWER);
     launcher.pressed("enter");
-    assert!(ask_calls(&launcher).contains(&AskCall::FollowUp("and how old is it".into())));
+    assert!(ask_calls(&launcher)
+        .iter()
+        .any(|call| matches!(call, AskCall::FollowUp(_, id, q) if id == "c7" && q == "and how old is it")));
     assert_eq!(launcher.query(), "", "the follow-up stayed in the field");
     assert!(in_answer(&mut launcher));
     assert!(moment(&mut launcher).answering);
@@ -208,7 +221,9 @@ fn escape_stops_an_answer_arriving_then_goes_back(cx: &mut TestAppContext) {
     asked(&mut launcher, QUESTION);
     assert_eq!(hearing(&launcher), 1, "the answer does not hear the stream");
     launcher.pressed("escape");
-    assert!(ask_calls(&launcher).contains(&AskCall::Stop));
+    assert!(ask_calls(&launcher)
+        .iter()
+        .any(|call| matches!(call, AskCall::StopTurn(_))));
     assert!(in_answer(&mut launcher), "Escape while answering left the answer");
     arrives(&mut launcher, ANSWER);
     launcher.pressed("escape");

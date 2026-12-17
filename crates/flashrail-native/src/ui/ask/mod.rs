@@ -8,8 +8,11 @@
 //! timelines, streaming-safe Markdown + code-block Copy buttons, a 700 ms
 //! settle-guarded docked Approval Card, and a multiline Composer dock.
 
+pub mod actions;
 pub mod answer;
 pub mod brain;
+pub mod chip;
+pub mod edit;
 pub mod events;
 pub mod markdown;
 pub mod picker;
@@ -23,6 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flashrail_core::ai::approval::Asking;
+use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::recognize::{self, Screened};
 use flashrail_core::ai::catalog::{
     words, FixAction, Health, PlanChoice, Spending, Surface, SETTINGS_KEYS, SETTINGS_SPENDING,
@@ -42,7 +46,10 @@ use gpui_kit::{
     WindowBounds, WindowControlArea, WindowKind, WindowOptions,
 };
 
+use crate::ui::ask::actions::{note_line, quiet_action, thought_line};
 use crate::ui::ask::brain::AskBrain;
+use crate::ui::ask::chip::{chip, chip_label, ChipView};
+use crate::ui::ask::edit::{Editor, ReopenEditor};
 use crate::ui::ask::events::{AskChanges, AskEvents, AskStreamEvent};
 use crate::ui::ask::picker::Picker;
 use crate::ui::ask::standing::{standing_banner, Banner, BannerButton, Pasted, Press, TipOn};
@@ -599,6 +606,54 @@ enum QueuedAction {
     Forget(String),
 }
 
+#[derive(Debug, Clone)]
+enum Failed {
+    Ask {
+        text: String,
+        attachments: Vec<Attached>,
+    },
+    FollowUp {
+        text: String,
+        attachments: Vec<Attached>,
+    },
+    Again,
+    Edit,
+}
+
+enum RunningTurn {
+    Ask {
+        text: String,
+        attachments: Vec<Attached>,
+    },
+    FollowUp {
+        text: String,
+        attachments: Vec<Attached>,
+    },
+    Again {
+        conversation: String,
+        kept_turns: Vec<Turn>,
+    },
+    Edit {
+        conversation: String,
+        from_last: usize,
+        expected: String,
+        edited: String,
+        dropped_attachments: Vec<String>,
+        replaces_many: bool,
+        kept_turns: Vec<Turn>,
+    },
+}
+
+pub(super) struct EditSubmit {
+    pub(super) conversation: String,
+    pub(super) from_last: usize,
+    pub(super) expected: String,
+    pub(super) edited: String,
+    pub(super) dropped_attachments: Vec<String>,
+    pub(super) replaces_many: bool,
+    pub(super) kept_turns: Vec<Turn>,
+}
+
 /// The AI stream an embedded view hears itself, and the task that hands it over. Dropping it
 /// unsubscribes from the bus at once.
 struct Feed {
@@ -657,8 +712,21 @@ pub struct AskView {
     ready_loaded: bool,
     load_gen: u64,
     events: Option<Arc<AskEvents>>,
+    pub shown_chat: Option<String>,
+    last_turn_seen: Option<u64>,
+    in_flight_token: Option<u64>,
     in_flight_turn: bool,
     queued_action: Option<(QueuedAction, u64)>,
+    failed: Option<Failed>,
+    running_turn: Option<RunningTurn>,
+    pub turn_notes: Vec<String>,
+    pending_effort: Option<Effort>,
+    pending_effort_chat: Option<String>,
+    effort_in_flight: bool,
+    effort_waiting_next_turn: bool,
+    editor: Option<Editor>,
+    editor_draft: Option<(String, usize, String)>,
+    pending_reopen_editor: Option<ReopenEditor>,
     pub turns: Vec<Turn>,
     pub spent: Spent,
     pub conversations: Vec<Summary>,
@@ -729,6 +797,7 @@ pub struct AskView {
     refused: Option<String>,
     tip: Option<(TipOn, u64, bool)>,
     tip_rests: u64,
+    chip_focus: FocusHandle,
     tally_focus: FocusHandle,
     /// Shows the tally's card whatever the pointer does, for the shots.
     pub tally_card_forced: bool,
@@ -736,6 +805,9 @@ pub struct AskView {
     capsule_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     tally_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     fix_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    again_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    transcript_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -831,8 +903,21 @@ impl AskView {
             ready_loaded: false,
             load_gen: 0,
             events: None,
+            shown_chat: None,
+            last_turn_seen: None,
+            in_flight_token: None,
             in_flight_turn: false,
             queued_action: None,
+            failed: None,
+            running_turn: None,
+            turn_notes: Vec::new(),
+            pending_effort: None,
+            pending_effort_chat: None,
+            effort_in_flight: false,
+            effort_waiting_next_turn: false,
+            editor: None,
+            editor_draft: None,
+            pending_reopen_editor: None,
             turns: Vec::new(),
             spent: Spent::default(),
             conversations: Vec::new(),
@@ -885,12 +970,16 @@ impl AskView {
             refused: None,
             tip: None,
             tip_rests: 0,
+            chip_focus: cx.focus_handle(),
             tally_focus: cx.focus_handle(),
             tally_card_forced: false,
             chip_bounds: Rc::new(Cell::new(None)),
             capsule_bounds: Rc::new(Cell::new(None)),
             tally_bounds: Rc::new(Cell::new(None)),
             fix_bounds: Rc::new(Cell::new(None)),
+            again_bounds: Rc::new(Cell::new(None)),
+            transcript_bounds: Rc::new(Cell::new(None)),
+            editor_bounds: Rc::new(Cell::new(None)),
             _subscriptions: vec![filter_sub, composer_sub, activation_sub],
         };
         view.load_initial(cx);
@@ -930,6 +1019,26 @@ impl AskView {
         if let Some(ev) = &self.events {
             ev.clear_stream();
         }
+    }
+
+    /// Clears queued stream events without touching `last_turn_seen`.
+    pub fn clear_stale_stream_for_test(&self) {
+        self.clear_stale_stream();
+    }
+
+    /// Turn index currently hovered in the transcript, if any.
+    pub fn hovered_turn(&self) -> Option<usize> {
+        self.hovered_turn
+    }
+
+    /// Notes received during the latest turn, shown beneath the answer.
+    pub fn turn_notes(&self) -> &[String] {
+        &self.turn_notes
+    }
+
+    /// Moves keyboard focus to the composer's model-and-effort chip.
+    pub fn focus_chip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.chip_focus, cx);
     }
 
     pub fn set_on_closed(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
@@ -1080,6 +1189,7 @@ impl AskView {
             return;
         }
         self.closed = true;
+        self.drop_editor();
         if !self.embedded || self.asking.is_some() {
             self.brain.ai_refuse_pending();
         }
@@ -1143,9 +1253,10 @@ impl AskView {
         self.refused.as_deref()
     }
 
-    /// The conversation open in the window.
+    /// The conversation shown in this window, looked up by [`Self::shown_chat`].
     fn open_summary(&self) -> Option<&Summary> {
-        self.conversations.iter().find(|summary| summary.open)
+        let id = self.shown_chat.as_deref()?;
+        self.conversations.iter().find(|summary| summary.id == id)
     }
 
     /// Whether whoever answers next cannot: the open conversation's standing, else the
@@ -1242,10 +1353,18 @@ impl AskView {
         cx.notify();
     }
 
+    fn stop_in_flight(&self) {
+        if let Some(token) = self.in_flight_token {
+            self.brain.ai_stop_turn(token);
+        } else {
+            self.brain.ai_stop();
+        }
+    }
+
     /// Stops the answer arriving: what has arrived is kept. `false` with nothing arriving.
     pub fn stop(&mut self) -> bool {
         if self.streaming {
-            self.brain.ai_stop();
+            self.stop_in_flight();
         }
         self.streaming
     }
@@ -1266,10 +1385,7 @@ impl AskView {
 
     /// The conversation this view's turns belong to, once the core has named it.
     pub fn conversation_id(&self) -> Option<String> {
-        self.conversations
-            .iter()
-            .find(|summary| summary.open)
-            .map(|summary| summary.id.clone())
+        self.shown_chat.clone()
     }
 
     /// Scrolls the transcript `delta` logical pixels down (up when negative).
@@ -1309,15 +1425,13 @@ impl AskView {
     fn load_initial(&mut self, cx: &mut Context<Self>) {
         let gen = self.load_gen;
         let ready_ans = self.brain.ai_ready();
-        let turns_ans = self.brain.ai_transcript();
-        let spent_ans = self.brain.ai_spent();
+        let opened_ans = self.brain.ai_opened();
         let convs_ans = self.brain.ai_conversations();
         let out_ans = self.brain.ai_outstanding();
         cx.spawn(async move |view, cx| {
             polled("ask load initial", async move {
                 let ready = ready_ans.await;
-                let turns = turns_ans.await;
-                let spent = spent_ans.await;
+                let (opened_id, turns, spent) = opened_ans.await;
                 let convs = convs_ans.await;
                 let outstanding = out_ans.await;
                 let _ = view.update(cx, |view, cx| {
@@ -1326,7 +1440,8 @@ impl AskView {
                         view.ready = r;
                     }
                     if view.load_gen == gen {
-                        if !view.streaming && view.turns.is_empty() {
+                        if !view.streaming && view.turns.is_empty() && view.shown_chat.is_none() {
+                            view.shown_chat = opened_id;
                             view.turns = turns;
                             view.spent = spent;
                         }
@@ -1337,12 +1452,6 @@ impl AskView {
                         }
                     }
                     if view.load_gen == gen || view.conversations.is_empty() {
-                        let mut convs = convs;
-                        if view.load_gen != gen {
-                            for c in &mut convs {
-                                c.open = false;
-                            }
-                        }
                         view.take_conversations(convs);
                     }
                     cx.notify();
@@ -1463,11 +1572,10 @@ impl AskView {
             .collect()
     }
 
-    /// What the window is called: the open conversation's title, or the window's own name.
+    /// What the window is called: the shown conversation's title, or the window's own name.
     pub fn chat_title(&self) -> &str {
-        self.conversations
-            .iter()
-            .find(|c| c.open && !c.title.trim().is_empty())
+        self.open_summary()
+            .filter(|c| !c.title.trim().is_empty())
             .map_or("AI Chat", |c| c.title.as_str())
     }
 
@@ -1521,6 +1629,14 @@ impl AskView {
                 return true;
             }
         }
+        if let Some(editor) = self.editor.as_ref().map(|ed| ed.state.clone()) {
+            if editor
+                .update(cx, |input, cx| input.marked_text_range(window, cx))
+                .is_some()
+            {
+                return true;
+            }
+        }
         self.sidebar_filter
             .update(cx, |input, cx| input.marked_text_range(window, cx))
             .is_some()
@@ -1544,8 +1660,44 @@ impl AskView {
         let mut turn_ended = false;
         for event in changes.stream {
             match event {
+                AskStreamEvent::Turn(begun) => {
+                    let prev_seen = self.last_turn_seen;
+                    self.last_turn_seen = Some(begun.token);
+                    self.close_editor_keeping_draft(cx);
+                    if self.in_flight_token == Some(begun.token) {
+                        self.shown_chat = Some(begun.conversation);
+                    } else if self.streaming
+                        && self.in_flight_token.is_some()
+                        && prev_seen == self.in_flight_token
+                    {
+                        applied_stream = true;
+                        self.close_live_thinking();
+                        let parts = std::mem::take(&mut self.streaming_parts);
+                        let whole: String = parts
+                            .iter()
+                            .filter_map(|p| match p {
+                                Part::Text { text } => Some(text.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        if !whole.is_empty() || !parts.is_empty() {
+                            self.turns.push(Turn {
+                                role: "assistant".into(),
+                                text: whole,
+                                attachments: Vec::new(),
+                                parts,
+                            });
+                        }
+                        self.streaming = false;
+                        self.in_flight_token = None;
+                        self.running_turn = None;
+                        self.effort_waiting_next_turn = false;
+                        self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
+                        turn_ended = true;
+                    }
+                }
                 AskStreamEvent::Thinking(piece) => {
-                    if !self.streaming {
+                    if !self.is_our_stream() {
                         continue;
                     }
                     applied_stream = true;
@@ -1558,13 +1710,30 @@ impl AskView {
                                 text: piece,
                                 ms: None,
                             });
-                            // Auto-expand live thinking while it is actively arriving.
                             self.expanded_thinking.insert((usize::MAX, part_idx));
                         }
                     }
                 }
+                AskStreamEvent::Thought(thought) => {
+                    if !self.is_our_stream() {
+                        continue;
+                    }
+                    applied_stream = true;
+                    self.close_live_thinking();
+                    self.streaming_parts.push(Part::Thinking {
+                        text: String::new(),
+                        ms: Some(thought.ms),
+                    });
+                }
+                AskStreamEvent::Noted(noted) => {
+                    if !self.is_our_stream() {
+                        continue;
+                    }
+                    applied_stream = true;
+                    self.turn_notes.push(noted.words);
+                }
                 AskStreamEvent::Using(step) => {
-                    if !self.streaming {
+                    if !self.is_our_stream() {
                         continue;
                     }
                     applied_stream = true;
@@ -1577,7 +1746,7 @@ impl AskView {
                     });
                 }
                 AskStreamEvent::Used(used) => {
-                    if !self.streaming {
+                    if !self.is_our_stream() {
                         continue;
                     }
                     applied_stream = true;
@@ -1591,7 +1760,7 @@ impl AskView {
                     }
                 }
                 AskStreamEvent::Said(piece) => {
-                    if !self.streaming {
+                    if !self.is_our_stream() {
                         continue;
                     }
                     applied_stream = true;
@@ -1603,7 +1772,7 @@ impl AskView {
                     }
                 }
                 AskStreamEvent::Done(finished) => {
-                    if !self.streaming {
+                    if !self.is_our_stream() {
                         continue;
                     }
                     applied_stream = true;
@@ -1625,43 +1794,60 @@ impl AskView {
                         });
                     }
                     self.streaming = false;
+                    self.in_flight_token = None;
+                    self.effort_waiting_next_turn = false;
                     self.spent = finished.spent;
                     self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
+                    match self.running_turn.take() {
+                        Some(RunningTurn::Again { conversation, .. }) => {
+                            self.reload_transcript_of(conversation, cx);
+                        }
+                        Some(RunningTurn::Edit {
+                            conversation,
+                            from_last,
+                            expected,
+                            edited,
+                            dropped_attachments,
+                            replaces_many,
+                            ..
+                        }) => {
+                            let stopped = self
+                                .turn_notes
+                                .iter()
+                                .any(|note| note == &words::stopped_kept());
+                            if stopped {
+                                self.pending_reopen_editor = Some(ReopenEditor {
+                                    conversation: conversation.clone(),
+                                    from_last,
+                                    expected,
+                                    text: edited,
+                                    error: Some(words::stopped_kept()),
+                                    dropped_attachments,
+                                    replaces_many,
+                                });
+                            }
+                            self.reload_transcript_of(conversation, cx);
+                        }
+                        Some(RunningTurn::Ask { .. } | RunningTurn::FollowUp { .. }) | None => {}
+                    }
                     turn_ended = true;
                 }
                 AskStreamEvent::Failed(why) => {
-                    if !self.streaming {
+                    if !self.is_our_stream() {
                         continue;
                     }
                     applied_stream = true;
                     self.close_live_thinking();
-                    // Preserve any partial streamed answer so the user never loses what arrived.
                     let parts = std::mem::take(&mut self.streaming_parts);
-                    let whole: String = parts
-                        .iter()
-                        .filter_map(|p| match p {
-                            Part::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect();
-                    if !whole.is_empty() || !parts.is_empty() {
-                        self.turns.push(Turn {
-                            role: "assistant".into(),
-                            text: whole,
-                            attachments: Vec::new(),
-                            parts,
-                        });
-                    }
                     self.streaming = false;
+                    self.in_flight_token = None;
+                    self.effort_waiting_next_turn = false;
                     self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
-                    self.error_from_turn = Some(why.clone());
-                    self.error = Some(why);
-                    self.error_retryable = true;
+                    self.apply_turn_failure(why, parts, cx);
                     turn_ended = true;
                 }
                 AskStreamEvent::Asking(card) => {
                     if card.is_some() && !self.streaming && self.in_flight_turn {
-                        // A stopped prior turn requested approval while unwinding; refuse it.
                         self.brain.ai_refuse_pending();
                         continue;
                     }
@@ -1750,44 +1936,54 @@ impl AskView {
         cx.notify();
     }
 
-    fn finish_in_flight_turn(
-        &mut self,
-        gen: u64,
-        outcome: Result<String, String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.in_flight_turn = false;
-        self.wait_to_switch = false;
-        if let Some((action, qgen)) = self.queued_action.take() {
-            if qgen == self.load_gen {
-                // Prior turn has fully exited core and pushed any trailing events; flush them
-                // before executing the queued mutation so core.chat is never mutated concurrently.
-                self.clear_stale_stream();
-                match action {
-                    QueuedAction::Ask(q, att) => self.launch_new_ask(q, att, qgen, cx),
-                    QueuedAction::New => self.launch_new_chat(cx),
-                    QueuedAction::Resume(id) => self.launch_resume_conversation(id, qgen, cx),
-                    QueuedAction::Forget(id) => self.launch_forget_conversation(id, cx),
-                }
-                cx.notify();
-                return;
+    fn is_our_stream(&self) -> bool {
+        self.streaming
+            && self.in_flight_token.is_some()
+            && self.last_turn_seen == self.in_flight_token
+    }
+
+    fn apply_turn_failure(&mut self, why: String, parts: Vec<Part>, cx: &mut Context<Self>) {
+        if why == words::chat_deleted() {
+            self.shown_chat = None;
+        }
+        match self.running_turn.take() {
+            Some(RunningTurn::Again {
+                conversation,
+                kept_turns,
+            }) => {
+                self.turns = kept_turns;
+                self.failed = Some(Failed::Again);
+                self.error_from_turn = Some(why.clone());
+                self.error = Some(why);
+                self.error_retryable = true;
+                self.reload_transcript_of(conversation, cx);
             }
-        }
-        if self.load_gen != gen {
-            return;
-        }
-        // Drain any buffered streaming events (trailing Said/Done/Failed) synchronously BEFORE
-        // inspecting `outcome` so a mid-stream failure never discards a partial answer.
-        if let Some(ev) = self.events.clone() {
-            let pending = ev.take();
-            if !pending.is_empty() {
-                self.apply_changes(pending, cx);
+            Some(RunningTurn::Edit {
+                conversation,
+                from_last,
+                expected,
+                edited,
+                dropped_attachments,
+                replaces_many,
+                kept_turns,
+            }) => {
+                self.turns = kept_turns;
+                self.failed = Some(Failed::Edit);
+                self.error_from_turn = None;
+                self.error = None;
+                self.error_retryable = false;
+                self.pending_reopen_editor = Some(ReopenEditor {
+                    conversation: conversation.clone(),
+                    from_last,
+                    expected,
+                    text: edited,
+                    error: Some(why),
+                    dropped_attachments,
+                    replaces_many,
+                });
+                self.reload_transcript_of(conversation, cx);
             }
-        }
-        if let Err(why) = outcome {
-            if self.streaming {
-                self.close_live_thinking();
-                let parts = std::mem::take(&mut self.streaming_parts);
+            Some(RunningTurn::Ask { text, attachments }) => {
                 let whole: String = parts
                     .iter()
                     .filter_map(|p| match p {
@@ -1803,10 +1999,122 @@ impl AskView {
                         parts,
                     });
                 }
+                self.failed = Some(Failed::Ask { text, attachments });
+                self.error_from_turn = Some(why.clone());
+                self.error = Some(why);
+                self.error_retryable = true;
+            }
+            Some(RunningTurn::FollowUp { text, attachments }) => {
+                let whole: String = parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        Part::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                if !whole.is_empty() || !parts.is_empty() {
+                    self.turns.push(Turn {
+                        role: "assistant".into(),
+                        text: whole,
+                        attachments: Vec::new(),
+                        parts,
+                    });
+                }
+                self.failed = Some(Failed::FollowUp { text, attachments });
+                self.error_from_turn = Some(why.clone());
+                self.error = Some(why);
+                self.error_retryable = true;
+            }
+            None => {
+                let whole: String = parts
+                    .iter()
+                    .filter_map(|p| match p {
+                        Part::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                if !whole.is_empty() || !parts.is_empty() {
+                    self.turns.push(Turn {
+                        role: "assistant".into(),
+                        text: whole,
+                        attachments: Vec::new(),
+                        parts,
+                    });
+                }
+                if self.error.is_none() {
+                    self.error_from_turn = Some(why.clone());
+                    self.error = Some(why);
+                    self.error_retryable = true;
+                }
+            }
+        }
+    }
+
+    fn reload_transcript_of(&mut self, conversation: String, cx: &mut Context<Self>) {
+        let gen = self.load_gen;
+        let read = self.brain.ai_transcript_of(conversation.clone());
+        cx.spawn(async move |view, cx| {
+            polled("ask reload transcript", async move {
+                let res = read.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.load_gen != gen {
+                        return;
+                    }
+                    if view.shown_chat.as_deref() != Some(conversation.as_str()) {
+                        return;
+                    }
+                    if let Some((turns, spent)) = res {
+                        view.turns = turns;
+                        view.spent = spent;
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn finish_in_flight_turn(
+        &mut self,
+        gen: u64,
+        outcome: Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.in_flight_turn = false;
+        self.wait_to_switch = false;
+        if let Some((action, qgen)) = self.queued_action.take() {
+            if qgen == self.load_gen {
+                self.clear_stale_stream();
+                match action {
+                    QueuedAction::Ask(q, att) => self.launch_new_ask(q, att, qgen, cx),
+                    QueuedAction::New => self.launch_new_chat(cx),
+                    QueuedAction::Resume(id) => self.launch_resume_conversation(id, qgen, cx),
+                    QueuedAction::Forget(id) => self.launch_forget_conversation(id, cx),
+                }
+                cx.notify();
+                return;
+            }
+        }
+        if self.load_gen != gen {
+            return;
+        }
+        if let Some(ev) = self.events.clone() {
+            let pending = ev.take();
+            if !pending.is_empty() {
+                self.apply_changes(pending, cx);
+            }
+        }
+        if let Err(why) = outcome {
+            if self.streaming || self.running_turn.is_some() {
+                self.close_live_thinking();
+                let parts = std::mem::take(&mut self.streaming_parts);
                 self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
                 self.streaming = false;
-            }
-            if self.error.is_none() {
+                self.in_flight_token = None;
+                self.effort_waiting_next_turn = false;
+                self.apply_turn_failure(why, parts, cx);
+            } else if self.error.is_none() && !matches!(self.failed, Some(Failed::Edit)) {
                 self.error_from_turn = Some(why.clone());
                 self.error = Some(why);
                 self.error_retryable = true;
@@ -1816,9 +2124,7 @@ impl AskView {
     }
 
     fn launch_new_chat(&mut self, cx: &mut Context<Self>) {
-        for c in &mut self.conversations {
-            c.open = false;
-        }
+        self.shown_chat = None;
         let ans = self.brain.ai_new();
         cx.spawn(async move |view, cx| {
             polled("ask new chat", async move {
@@ -1834,7 +2140,7 @@ impl AskView {
     }
 
     fn launch_resume_conversation(&mut self, id: String, gen: u64, cx: &mut Context<Self>) {
-        let ans = self.brain.ai_resume(id);
+        let ans = self.brain.ai_resume(id.clone());
         cx.spawn(async move |view, cx| {
             polled("ask resume conversation", async move {
                 let res = ans.await;
@@ -1844,11 +2150,15 @@ impl AskView {
                     }
                     match res {
                         Ok((turns, spent)) => {
+                            view.shown_chat = Some(id);
                             view.turns = turns;
                             view.spent = spent;
                             view.refresh_conversations(cx);
                         }
                         Err(why) => {
+                            if why == words::chat_deleted() {
+                                view.shown_chat = None;
+                            }
                             view.error = Some(why);
                             view.error_retryable = false;
                         }
@@ -1884,13 +2194,20 @@ impl AskView {
         gen: u64,
         cx: &mut Context<Self>,
     ) {
-        for c in &mut self.conversations {
-            c.open = false;
-        }
+        self.shown_chat = None;
+        self.close_editor_keeping_draft(cx);
+        self.turn_notes.clear();
+        self.failed = None;
+        let token = self.brain.ai_turn_token();
+        self.in_flight_token = Some(token);
         self.streaming = true;
         self.in_flight_turn = true;
         self.turn_started_at = now_secs();
-        let ans = self.brain.ai_ask(question, attachments);
+        self.running_turn = Some(RunningTurn::Ask {
+            text: question.clone(),
+            attachments: attachments.clone(),
+        });
+        let ans = self.brain.ai_ask(token, question, attachments);
         cx.spawn(async move |view, cx| {
             polled("ask new prompt", async move {
                 let outcome = ans.await;
@@ -1905,15 +2222,27 @@ impl AskView {
 
     fn launch_follow_up(
         &mut self,
+        conversation: String,
         question: String,
         attachments: Vec<Attached>,
         gen: u64,
         cx: &mut Context<Self>,
     ) {
+        self.close_editor_keeping_draft(cx);
+        self.turn_notes.clear();
+        self.failed = None;
+        let token = self.brain.ai_turn_token();
+        self.in_flight_token = Some(token);
         self.streaming = true;
         self.in_flight_turn = true;
         self.turn_started_at = now_secs();
-        let ans = self.brain.ai_follow_up(question, attachments);
+        self.running_turn = Some(RunningTurn::FollowUp {
+            text: question.clone(),
+            attachments: attachments.clone(),
+        });
+        let ans = self
+            .brain
+            .ai_follow_up(token, conversation, question, attachments);
         cx.spawn(async move |view, cx| {
             polled("ask follow up", async move {
                 let outcome = ans.await;
@@ -1926,16 +2255,104 @@ impl AskView {
         .detach();
     }
 
+    fn launch_again(
+        &mut self,
+        conversation: String,
+        kept_turns: Vec<Turn>,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_editor_keeping_draft(cx);
+        self.load_gen = self.load_gen.wrapping_add(1);
+        let gen = self.load_gen;
+        self.error = None;
+        self.error_retryable = false;
+        self.turn_notes.clear();
+        self.failed = None;
+        self.streaming_parts.clear();
+        self.clear_stale_stream();
+        let token = self.brain.ai_turn_token();
+        self.in_flight_token = Some(token);
+        self.streaming = true;
+        self.in_flight_turn = true;
+        self.turn_started_at = now_secs();
+        self.running_turn = Some(RunningTurn::Again {
+            conversation: conversation.clone(),
+            kept_turns,
+        });
+        let ans = self.brain.ai_again(token, conversation);
+        cx.spawn(async move |view, cx| {
+            polled("ask again", async move {
+                let outcome = ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.finish_in_flight_turn(gen, outcome, cx);
+                });
+            })
+            .await
+        })
+        .detach();
+        self.transcript_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    pub(super) fn launch_edit(&mut self, submit: EditSubmit, cx: &mut Context<Self>) {
+        self.load_gen = self.load_gen.wrapping_add(1);
+        let gen = self.load_gen;
+        self.error = None;
+        self.error_retryable = false;
+        self.turn_notes.clear();
+        self.failed = None;
+        self.streaming_parts.clear();
+        self.clear_stale_stream();
+        let token = self.brain.ai_turn_token();
+        self.in_flight_token = Some(token);
+        self.streaming = true;
+        self.in_flight_turn = true;
+        self.turn_started_at = now_secs();
+        let conversation = submit.conversation;
+        let from_last = submit.from_last;
+        let expected = submit.expected;
+        let edited = submit.edited;
+        self.running_turn = Some(RunningTurn::Edit {
+            conversation: conversation.clone(),
+            from_last,
+            expected: expected.clone(),
+            edited: edited.clone(),
+            dropped_attachments: submit.dropped_attachments,
+            replaces_many: submit.replaces_many,
+            kept_turns: submit.kept_turns,
+        });
+        let ans = self
+            .brain
+            .ai_edit(token, conversation, from_last, expected, edited);
+        cx.spawn(async move |view, cx| {
+            polled("ask edit", async move {
+                let outcome = ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    view.finish_in_flight_turn(gen, outcome, cx);
+                });
+            })
+            .await
+        })
+        .detach();
+        self.transcript_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
     fn start_new_and_ask(&mut self, question: String, attachments: Vec<Attached>, cx: &mut Context<Self>) {
         if self.screened(&question, cx) {
             return;
         }
+        self.shown_chat = None;
+        self.close_editor_keeping_draft(cx);
         self.refused = None;
         self.pasted = None;
         self.load_gen = self.load_gen.wrapping_add(1);
         let gen = self.load_gen;
         self.clear_pending_approval();
         self.error = None;
+        self.error_retryable = false;
+        self.failed = None;
+        self.turn_notes.clear();
         self.turns.clear();
         self.streaming_parts.clear();
         self.spent = Spent::default();
@@ -1948,15 +2365,15 @@ impl AskView {
         self.last_prompt = Some((question.clone(), attachments.clone()));
 
         if self.in_flight_turn {
-            // Stop the active turn and wait for its future to unwind before starting the next
-            // ask so two turns never publish concurrently onto the shared core bus.
-            self.brain.ai_stop();
+            self.stop_in_flight();
             self.streaming = false;
+            self.in_flight_token = None;
+            self.running_turn = None;
             self.clear_stale_stream();
             self.queued_action = Some((QueuedAction::Ask(question, attachments), gen));
         } else {
             if self.streaming {
-                self.brain.ai_stop();
+                self.stop_in_flight();
             }
             self.clear_stale_stream();
             self.launch_new_ask(question, attachments, gen, cx);
@@ -1990,8 +2407,8 @@ impl AskView {
         self.send_question(trimmed, attachments, cx);
     }
 
-    /// Asks `question` with `attachments`: the first of a new conversation when nothing is said
-    /// yet, else the next of this one.
+    /// Asks `question` with `attachments`: a new conversation when `shown_chat` is `None`,
+    /// else a follow-up naming `shown_chat`.
     fn send_question(
         &mut self,
         question: String,
@@ -2001,24 +2418,29 @@ impl AskView {
         if self.screened(&question, cx) {
             return;
         }
-        if self.turns.is_empty() {
-            self.start_new_and_ask(question, attachments, cx);
-        } else {
-            self.refused = None;
-            self.pasted = None;
-            self.load_gen = self.load_gen.wrapping_add(1);
-            let gen = self.load_gen;
-            self.error = None;
-            self.streaming_parts.clear();
-            self.turns.push(Turn {
-                role: "user".into(),
-                text: question.clone(),
-                attachments: attachments.clone(),
-                parts: Vec::new(),
-            });
-            self.last_prompt = Some((question.clone(), attachments.clone()));
-            self.clear_stale_stream();
-            self.launch_follow_up(question, attachments, gen, cx);
+        match self.shown_chat.clone() {
+            None => self.start_new_and_ask(question, attachments, cx),
+            Some(conversation) => {
+                self.close_editor_keeping_draft(cx);
+                self.refused = None;
+                self.pasted = None;
+                self.load_gen = self.load_gen.wrapping_add(1);
+                let gen = self.load_gen;
+                self.error = None;
+                self.error_retryable = false;
+                self.failed = None;
+                self.turn_notes.clear();
+                self.streaming_parts.clear();
+                self.turns.push(Turn {
+                    role: "user".into(),
+                    text: question.clone(),
+                    attachments: attachments.clone(),
+                    parts: Vec::new(),
+                });
+                self.last_prompt = Some((question.clone(), attachments.clone()));
+                self.clear_stale_stream();
+                self.launch_follow_up(conversation, question, attachments, gen, cx);
+            }
         }
         self.transcript_scroll.scroll_to_bottom();
         cx.notify();
@@ -2027,16 +2449,24 @@ impl AskView {
     fn start_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_gen = self.load_gen.wrapping_add(1);
         let gen = self.load_gen;
+        self.shown_chat = None;
+        self.drop_editor();
         self.clear_pending_approval();
         if self.streaming || self.in_flight_turn {
-            self.brain.ai_stop();
+            self.stop_in_flight();
         }
         self.streaming = false;
+        self.in_flight_token = None;
+        self.running_turn = None;
+        self.effort_waiting_next_turn = false;
         self.streaming_parts.clear();
         self.clear_stale_stream();
         self.turns.clear();
+        self.turn_notes.clear();
         self.spent = Spent::default();
         self.error = None;
+        self.error_retryable = false;
+        self.failed = None;
         self.last_prompt = None;
         self.armed_delete = None;
         if self.in_flight_turn {
@@ -2052,14 +2482,21 @@ impl AskView {
     fn resume_conversation(&mut self, id: String, cx: &mut Context<Self>) {
         self.load_gen = self.load_gen.wrapping_add(1);
         let gen = self.load_gen;
+        self.drop_editor();
         self.clear_pending_approval();
         if self.streaming || self.in_flight_turn {
-            self.brain.ai_stop();
+            self.stop_in_flight();
         }
         self.streaming = false;
+        self.in_flight_token = None;
+        self.running_turn = None;
+        self.effort_waiting_next_turn = false;
         self.streaming_parts.clear();
+        self.turn_notes.clear();
         self.clear_stale_stream();
         self.error = None;
+        self.error_retryable = false;
+        self.failed = None;
         self.last_prompt = None;
         self.armed_delete = None;
         if self.in_flight_turn {
@@ -2072,25 +2509,30 @@ impl AskView {
     }
 
     fn forget_conversation(&mut self, id: String, cx: &mut Context<Self>) {
-        let was_open = self
-            .conversations
-            .iter()
-            .any(|c| c.id == id && c.open);
+        let was_open = self.shown_chat.as_deref() == Some(id.as_str());
         self.armed_delete = None;
         if was_open {
             self.load_gen = self.load_gen.wrapping_add(1);
             let gen = self.load_gen;
+            self.shown_chat = None;
+            self.drop_editor();
             self.clear_pending_approval();
             if self.streaming || self.in_flight_turn {
-                self.brain.ai_stop();
+                self.stop_in_flight();
             }
             self.streaming = false;
+            self.in_flight_token = None;
+            self.running_turn = None;
+            self.effort_waiting_next_turn = false;
             self.streaming_parts.clear();
+            self.turn_notes.clear();
             self.clear_stale_stream();
             self.turns.clear();
             self.spent = Spent::default();
             self.last_prompt = None;
             self.error = None;
+            self.error_retryable = false;
+            self.failed = None;
             if self.in_flight_turn {
                 self.queued_action = Some((QueuedAction::Forget(id), gen));
                 cx.notify();
@@ -2102,35 +2544,109 @@ impl AskView {
         cx.notify();
     }
 
-    fn regenerate_from(&mut self, turn_idx: usize, cx: &mut Context<Self>) {
+    fn run_again(&mut self, cx: &mut Context<Self>) {
         if self.streaming || self.in_flight_turn || self.send_block() {
             return;
         }
-        // Safely slice preceding turns to find the user prompt for this reply.
-        let Some(prefix) = self.turns.get(..turn_idx) else {
+        let Some(conversation) = self.shown_chat.clone() else {
             return;
         };
-        let prompt = prefix
-            .iter()
-            .rev()
-            .find(|t| t.role == "user")
-            .map(|t| (t.text.clone(), t.attachments.clone()));
-        if let Some((q, att)) = prompt {
-            self.load_gen = self.load_gen.wrapping_add(1);
-            let gen = self.load_gen;
-            self.error = None;
-            self.streaming_parts.clear();
-            self.turns.push(Turn {
-                role: "user".into(),
-                text: q.clone(),
-                attachments: att.clone(),
-                parts: Vec::new(),
-            });
-            self.last_prompt = Some((q.clone(), att.clone()));
-            self.clear_stale_stream();
-            self.launch_follow_up(q, att, gen, cx);
-            self.transcript_scroll.scroll_to_bottom();
-            cx.notify();
+        let Some(last_user) = self.turns.iter().rposition(|t| t.role == "user") else {
+            return;
+        };
+        let kept_turns = self.turns.clone();
+        self.turns.truncate(last_user + 1);
+        self.launch_again(conversation, kept_turns, cx);
+    }
+
+    fn retry_last(&mut self, cx: &mut Context<Self>) {
+        if self.streaming || self.in_flight_turn || self.send_block() {
+            return;
+        }
+        let Some(failed) = self.failed.clone() else {
+            return;
+        };
+        match failed {
+            Failed::Edit => {}
+            Failed::Again => self.run_again(cx),
+            Failed::Ask { text, attachments } | Failed::FollowUp { text, attachments } => {
+                let is_ask = matches!(self.failed, Some(Failed::Ask { .. }));
+                let Some(conversation) = self.shown_chat.clone() else {
+                    self.load_gen = self.load_gen.wrapping_add(1);
+                    let gen = self.load_gen;
+                    self.error = None;
+                    self.error_retryable = false;
+                    self.streaming_parts.clear();
+                    self.clear_stale_stream();
+                    if self.turns.last().is_none_or(|t| t.role != "user") {
+                        self.turns.push(Turn {
+                            role: "user".into(),
+                            text: text.clone(),
+                            attachments: attachments.clone(),
+                            parts: Vec::new(),
+                        });
+                    }
+                    self.launch_new_ask(text, attachments, gen, cx);
+                    self.transcript_scroll.scroll_to_bottom();
+                    cx.notify();
+                    return;
+                };
+                let gen = self.load_gen;
+                let read = self.brain.ai_transcript_of(conversation.clone());
+                cx.spawn(async move |view, cx| {
+                    polled("ask retry check", async move {
+                        let stored = read.await;
+                        let _ = view.update(cx, |view, cx| {
+                            if view.load_gen != gen
+                                || view.streaming
+                                || view.in_flight_turn
+                                || view.send_block()
+                            {
+                                return;
+                            }
+                            let ends_with_user = stored
+                                .as_ref()
+                                .is_some_and(|(turns, _)| {
+                                    turns.last().is_some_and(|t| t.role == "user")
+                                });
+                            if ends_with_user {
+                                let kept_turns = view.turns.clone();
+                                view.launch_again(conversation, kept_turns, cx);
+                            } else {
+                                view.load_gen = view.load_gen.wrapping_add(1);
+                                let next_gen = view.load_gen;
+                                view.error = None;
+                                view.error_retryable = false;
+                                view.streaming_parts.clear();
+                                view.clear_stale_stream();
+                                if view.turns.last().is_none_or(|t| t.role != "user") {
+                                    view.turns.push(Turn {
+                                        role: "user".into(),
+                                        text: text.clone(),
+                                        attachments: attachments.clone(),
+                                        parts: Vec::new(),
+                                    });
+                                }
+                                if stored.is_none() && is_ask {
+                                    view.launch_new_ask(text, attachments, next_gen, cx);
+                                } else {
+                                    view.launch_follow_up(
+                                        conversation,
+                                        text,
+                                        attachments,
+                                        next_gen,
+                                        cx,
+                                    );
+                                }
+                                view.transcript_scroll.scroll_to_bottom();
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .await
+                })
+                .detach();
+            }
         }
     }
 
@@ -2223,6 +2739,19 @@ impl AskView {
         if !composing {
             if let Some(taken) = self.picker_key(event, window, cx) {
                 return taken;
+            }
+            if self.editor_key(event, window, cx) {
+                return true;
+            }
+            if self.chip_focus.is_focused(window)
+                && !mods.shift
+                && !mods.control
+                && !mods.alt
+                && !mods.platform
+                && matches!(key, "enter" | "space")
+            {
+                self.toggle_picker(false, window, cx);
+                return true;
             }
             if self.typed_on_banner(event, window, cx) {
                 return true;
@@ -2330,11 +2859,24 @@ impl AskView {
             }
         }
 
-        // Enter (without Shift) or Ctrl+Enter sends composer message when composer is focused.
-        if key == "enter" && !mods.shift && !mods.alt && !composing {
-            let composer_focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
-            if composer_focused {
+        // Enter (without Shift) or Ctrl+Enter sends composer message when composer is focused;
+        // Up in an empty composer opens the in-place editor on your last message.
+        if !composing && self.composer.read(cx).focus_handle(cx).is_focused(window) {
+            if key == "enter" && !mods.shift && !mods.alt {
                 self.send_composer(window, cx);
+                return true;
+            }
+            if matches!(key, "up" | "arrowup")
+                && !mods.shift
+                && !mods.control
+                && !mods.alt
+                && !mods.platform
+                && !self.streaming
+                && !self.in_flight_turn
+                && self.composer.read(cx).value().is_empty()
+                && self.turns.iter().any(|t| t.role == "user")
+            {
+                self.edit_last_message(window, cx);
                 return true;
             }
         }
@@ -2985,7 +3527,7 @@ impl AskView {
         let walked = self.sidebar_selected == Some(at);
         let armed = self.armed_delete.as_deref() == Some(row.id.as_str());
         let bin_hovered = self.is_hovered(&bin_key);
-        let open = row.open;
+        let open = self.shown_chat.as_deref() == Some(row.id.as_str());
         let id = row.id.clone();
         let bin_id = row.id.clone();
         let bin_ink = if armed || bin_hovered {
@@ -3224,6 +3766,15 @@ impl AskView {
             let part = &parts[part_idx];
             match part {
                 Part::Thinking { text, ms } => {
+                    if text.is_empty() {
+                        if let Some(duration) = ms {
+                            if !self.embedded {
+                                out.push(thought_line(turn_key, part_idx, *duration, &t));
+                            }
+                            part_idx += 1;
+                            continue;
+                        }
+                    }
                     let thinking_now = is_live && ms.is_none();
                     let open = thinking_now
                         ^ self.expanded_thinking.contains(&(turn_key, part_idx));
@@ -4449,30 +5000,42 @@ impl AskView {
             .into_any_element()
     }
 
-    /// What the composer's chip names: the model that answers next, or what to do first.
+    /// The shown effort level's word for this chat (or the default for new chats), empty when none.
+    fn answerer_effort(&self) -> String {
+        if let Some(who) = self.open_summary().and_then(|summary| summary.who.as_ref()) {
+            return who.effort.clone();
+        }
+        self.ready.effort.clone()
+    }
+
+    /// What the composer's chip names: the model (and shown effort when offered), or what to do first.
     pub fn whom(&self) -> String {
         match self.answerer() {
-            Some((_, model, _)) => model,
+            Some((_, model, _)) => chip_label(&model, &self.answerer_effort()),
             None if self.ready_loaded => "Set up AI Chat".to_string(),
             None => "Loading...".to_string(),
         }
     }
 
     /// Who answers, said where the question is typed: the provider's mark (the warning glyph
-    /// when it does not work) and the model, or what to do while nothing is set up. Pressing it
-    /// opens the model picker over it, and pressing it again closes it.
+    /// when it does not work), the model and its shown effort level when offered, with no outline.
     fn render_whom(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         const KEY: &str = "ask-whom-chip";
         let t = self.tokens;
         let hovered = self.is_hovered(KEY);
+        let focused = self.chip_focus.is_focused(window);
         let answerer = self.answerer();
         let ready = answerer.is_some();
-        let ink = if hovered && ready {
+        let ink = if (hovered || focused) && ready {
             t.text_primary
         } else {
             t.text_secondary
         };
-        let whom = self.whom();
+        let (model, effort) = match &answerer {
+            Some((_, model, _)) => (model.clone(), self.answerer_effort()),
+            None if self.ready_loaded => ("Set up AI Chat".to_string(), String::new()),
+            None => ("Loading...".to_string(), String::new()),
+        };
         let mark = answerer.as_ref().and_then(|(provider, _, works)| {
             if *works {
                 Some(self.ai_mark(provider, CHIP_MARK, ink).into_any_element())
@@ -4497,53 +5060,36 @@ impl AskView {
                 };
                 self.glass_card(vec![says], "ask-chip-tip", bounds, false, window)
             });
-        div()
-            .id(KEY)
-            .debug_selector(|| KEY.to_string())
-            .role(Role::Button)
-            .aria_label(words::chip_tooltip())
-            .relative()
-            .h(px(CHIP_HEIGHT))
-            .flex_none()
-            .rounded(px(CHIP_HEIGHT))
-            .pl(px(if ready { 6.0 } else { 8.0 }))
-            .pr(px(8.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .when(hovered, |chip| chip.bg(theme::fill_2(t.light)))
-            .shadow(vec![crate::ui::glaze::shadow(
-                theme::fill_2(t.light),
-                0.,
-                0.,
-                0.,
-                1.,
-                true,
-            )])
-            .text_size(px(LABEL_TEXT))
-            .text_color(ink)
-            .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                guard("ask whom hover", || {
-                    view.set_hovered(KEY.into(), *over, cx);
-                    view.tip_hovered(TipOn::Chip, *over, cx);
+        chip(ChipView {
+            key: KEY,
+            model,
+            effort,
+            mark,
+            tokens: &t,
+            focus: &self.chip_focus,
+            hovered,
+            focused,
+            ready,
+            bounds_tracker: noted(self.chip_bounds.clone()).into_any_element(),
+            tip,
+        })
+        .on_hover(cx.listener(|view, over: &bool, _, cx| {
+            guard("ask whom hover", || {
+                view.set_hovered(KEY.into(), *over, cx);
+                view.tip_hovered(TipOn::Chip, *over, cx);
+            })
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, _: &MouseDownEvent, window, cx| {
+                guard("ask whom picker", || {
+                    cx.stop_propagation();
+                    view.hide_tip(cx);
+                    view.toggle_picker(false, window, cx);
                 })
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _: &MouseDownEvent, window, cx| {
-                    guard("ask whom picker", || {
-                        cx.stop_propagation();
-                        view.hide_tip(cx);
-                        view.toggle_picker(false, window, cx);
-                    })
-                }),
-            )
-            .child(noted(self.chip_bounds.clone()))
-            .children(mark)
-            .child(whom)
-            .children(tip)
-            .into_any_element()
+            }),
+        )
+        .into_any_element()
     }
 
     /// What the conversation has cost, at the far end of the row from the paperclip: the money
@@ -4680,7 +5226,9 @@ impl AskView {
                 guard("ask stop hover", || view.set_hovered(KEY.into(), *over, cx))
             }))
             .on_click(cx.listener(|view, _: &ClickEvent, _, _| {
-                guard("ask stop click", || view.brain.ai_stop())
+                guard("ask stop click", || {
+                    view.stop();
+                })
             }))
             .child(
                 div()
@@ -4782,6 +5330,15 @@ impl AskView {
     /// line, with the window's titlebar, sidebar and composer only in the window.
     fn render_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         guard("ask render", || {
+            self.materialize_reopen_editor(window, cx);
+            if self
+                .editor
+                .as_ref()
+                .is_some_and(|ed| self.shown_chat.as_deref() != Some(ed.conversation.as_str()))
+            {
+                self.drop_editor();
+            }
+            self.schedule_editor_scroll(window, cx);
             let t = self.tokens;
             let show_hero = self.turns.is_empty() && !self.streaming && !self.embedded;
             let chrome = (!self.embedded).then(|| {
@@ -4793,56 +5350,13 @@ impl AskView {
             });
 
             let mut transcript_items: Vec<AnyElement> = Vec::new();
+            let last_assistant = self.turns.iter().rposition(|turn| turn.role == "assistant");
             if show_hero {
                 transcript_items.push(self.render_hero(cx));
             } else {
                 for (turn_idx, turn) in self.turns.iter().enumerate() {
                     if turn.role == "user" {
-                        transcript_items.push(
-                            div()
-                                .w_full()
-                                .flex()
-                                .justify_end()
-                                .child(
-                                    div()
-                                        .max_w(px(540.0))
-                                        .px(px(14.0))
-                                        .py(px(10.0))
-                                        .rounded(px(14.0))
-                                        .bg(t.section_bg)
-                                        .border_1()
-                                        .border_color(t.section_border)
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(6.0))
-                                        .when(!turn.attachments.is_empty(), |box_el| {
-                                            box_el.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_wrap()
-                                                    .gap(px(5.0))
-                                                    .children(turn.attachments.iter().map(|a| {
-                                                        div()
-                                                            .px(px(6.0))
-                                                            .py(px(2.0))
-                                                            .rounded(px(4.0))
-                                                            .bg(t.control_bg)
-                                                            .text_size(px(10.5))
-                                                            .text_color(t.text_muted)
-                                                            .child(a.name.clone())
-                                                    })),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .text_size(px(13.5))
-                                                .line_height(px(20.0))
-                                                .text_color(t.text_primary)
-                                                .child(turn.text.clone()),
-                                        ),
-                                )
-                                .into_any_element(),
-                        );
+                        transcript_items.push(self.render_user_turn(turn_idx, turn, cx));
                     } else {
                         let fallback_parts;
                         let parts_slice: &[Part] = if turn.parts.is_empty() {
@@ -4858,12 +5372,41 @@ impl AskView {
                         let hovered = self.hovered_turn == Some(turn_idx);
                         let copy_key = format!("turn:{turn_idx}");
                         let copied = self.is_copied(&copy_key);
+                        let copy_btn_key = SharedString::from(format!("ask-turn-copy-{turn_idx}"));
+                        let again_btn_key = SharedString::from(format!("ask-turn-again-{turn_idx}"));
+                        let copy_hovered = self.is_hovered(&copy_btn_key);
+                        let again_hovered = self.is_hovered(&again_btn_key);
                         let turn_text = turn.text.clone();
-                        let turn_actions = !self.embedded;
+                        let is_last = Some(turn_idx) == last_assistant;
+                        let show_actions = !self.embedded && !self.streaming && !self.in_flight_turn;
+                        let show_again = is_last && self.shown_chat.is_some();
+                        let again_tip = (show_again && self.tip_shown(TipOn::Again))
+                            .then(|| self.again_bounds.get())
+                            .flatten()
+                            .map(|bounds| {
+                                self.glass_card(
+                                    vec![words::again_tooltip()],
+                                    "ask-again-tip",
+                                    bounds,
+                                    false,
+                                    window,
+                                )
+                            });
+                        let notes: Vec<AnyElement> = if is_last && !self.embedded && !self.streaming
+                        {
+                            self.turn_notes
+                                .iter()
+                                .enumerate()
+                                .map(|(idx, words)| note_line(idx, words, &t))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
 
                         transcript_items.push(
                             div()
                                 .id(("ask-turn", turn_idx))
+                                .debug_selector(move || format!("ask-turn-{turn_idx}"))
                                 .w_full()
                                 .flex()
                                 .flex_col()
@@ -4879,31 +5422,36 @@ impl AskView {
                                     })
                                 }))
                                 .children(rendered_parts)
-                                .when(turn_actions, |this| this.child(
-                                    div()
-                                        .h(px(24.0))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .when(hovered || copied, |bar| {
-                                            bar.child(
-                                                div()
-                                                    .id(("ask-turn-copy", turn_idx))
-                                                    .h(px(22.0))
-                                                    .px(px(8.0))
-                                                    .rounded(px(5.0))
-                                                    .bg(t.control_bg)
-                                                    .border_1()
-                                                    .border_color(t.section_border)
-                                                    .flex()
-                                                    .items_center()
-                                                    .cursor_pointer()
-                                                    .text_size(px(11.0))
-                                                    .text_color(if copied {
-                                                        t.success_text
-                                                    } else {
-                                                        t.text_secondary
-                                                    })
+                                .children(notes)
+                                .when(!self.embedded, |this| {
+                                    this.child(
+                                        div()
+                                            .h(px(24.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .when(show_actions && (hovered || copied), |bar| {
+                                                bar.child(
+                                                    quiet_action(
+                                                        ("ask-turn-copy", turn_idx),
+                                                        format!("ask-turn-copy-{turn_idx}"),
+                                                        if copied { "Copied" } else { "Copy" },
+                                                        None,
+                                                        copy_hovered,
+                                                        copied,
+                                                        &t,
+                                                    )
+                                                    .on_hover(cx.listener(
+                                                        move |view, over: &bool, _, cx| {
+                                                            guard("ask turn copy hover", || {
+                                                                view.set_hovered(
+                                                                    copy_btn_key.clone(),
+                                                                    *over,
+                                                                    cx,
+                                                                );
+                                                            })
+                                                        },
+                                                    ))
                                                     .on_click(cx.listener(
                                                         move |view, _: &ClickEvent, _, cx| {
                                                             guard("ask copy turn", || {
@@ -4914,34 +5462,52 @@ impl AskView {
                                                                 );
                                                             })
                                                         },
-                                                    ))
-                                                    .child(if copied { "Copied" } else { "Copy" }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(("ask-turn-again", turn_idx))
-                                                    .h(px(22.0))
-                                                    .px(px(8.0))
-                                                    .rounded(px(5.0))
-                                                    .bg(t.control_bg)
-                                                    .border_1()
-                                                    .border_color(t.section_border)
-                                                    .flex()
-                                                    .items_center()
-                                                    .cursor_pointer()
-                                                    .text_size(px(11.0))
-                                                    .text_color(t.text_secondary)
-                                                    .on_click(cx.listener(
-                                                        move |view, _: &ClickEvent, _, cx| {
-                                                            guard("ask regenerate turn", || {
-                                                                view.regenerate_from(turn_idx, cx);
-                                                            })
-                                                        },
-                                                    ))
-                                                    .child("Again"),
-                                            )
-                                        }),
-                                ))
+                                                    )),
+                                                )
+                                                .when(show_again, |bar| {
+                                                    bar.child(
+                                                        quiet_action(
+                                                            ("ask-turn-again", turn_idx),
+                                                            format!("ask-turn-again-{turn_idx}"),
+                                                            "Again",
+                                                            None,
+                                                            again_hovered,
+                                                            false,
+                                                            &t,
+                                                        )
+                                                        .relative()
+                                                        .aria_label(words::again_tooltip())
+                                                        .child(noted(self.again_bounds.clone()))
+                                                        .children(again_tip)
+                                                        .on_hover(cx.listener(
+                                                            move |view, over: &bool, _, cx| {
+                                                                guard("ask turn again hover", || {
+                                                                    view.set_hovered(
+                                                                        again_btn_key.clone(),
+                                                                        *over,
+                                                                        cx,
+                                                                    );
+                                                                    view.tip_hovered(
+                                                                        TipOn::Again,
+                                                                        *over,
+                                                                        cx,
+                                                                    );
+                                                                })
+                                                            },
+                                                        ))
+                                                        .on_click(cx.listener(
+                                                            move |view, _: &ClickEvent, _, cx| {
+                                                                guard("ask regenerate turn", || {
+                                                                    view.hide_tip(cx);
+                                                                    view.run_again(cx);
+                                                                })
+                                                            },
+                                                        )),
+                                                    )
+                                                })
+                                            }),
+                                    )
+                                })
                                 .into_any_element(),
                         );
                     }
@@ -4953,6 +5519,15 @@ impl AskView {
                         self.render_parts(usize::MAX, &self.streaming_parts, true, cx);
                     let writing = !self.streaming_parts.is_empty();
                     let (elapsed, calm) = self.sweep_clock();
+                    let live_notes: Vec<AnyElement> = if !self.embedded {
+                        self.turn_notes
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, words)| note_line(idx, words, &t))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     transcript_items.push(
                         div()
                             .id("ask-streaming-turn")
@@ -4962,6 +5537,7 @@ impl AskView {
                             .flex_col()
                             .gap(px(10.0))
                             .children(live_parts)
+                            .children(live_notes)
                             .child(
                                 div()
                                     .id("ask-working")
@@ -5030,7 +5606,14 @@ impl AskView {
                                 .gap(px(6.0))
                                 .when(
                                     self.error_retryable
-                                        && self.last_prompt.is_some()
+                                        && matches!(
+                                            self.failed,
+                                            Some(
+                                                Failed::Ask { .. }
+                                                    | Failed::FollowUp { .. }
+                                                    | Failed::Again
+                                            )
+                                        )
                                         && !self.streaming
                                         && !self.in_flight_turn
                                         && can_retry,
@@ -5038,6 +5621,7 @@ impl AskView {
                                     row.child(
                                         div()
                                             .id("ask-retry-btn")
+                                            .debug_selector(|| "ask-retry-btn".to_string())
                                             .h(px(24.0))
                                             .px(px(10.0))
                                             .rounded(px(5.0))
@@ -5051,37 +5635,7 @@ impl AskView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(t.text_primary)
                                             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                                                guard("ask retry click", || {
-                                                    if view.streaming || view.in_flight_turn || view.send_block() {
-                                                        return;
-                                                    }
-                                                    if let Some((q, att)) = view.last_prompt.clone() {
-                                                        view.load_gen = view.load_gen.wrapping_add(1);
-                                                        let gen = view.load_gen;
-                                                        view.error = None;
-                                                        view.streaming_parts.clear();
-                                                        view.clear_stale_stream();
-                                                        if view.turns.is_empty() {
-                                                            view.turns.push(Turn {
-                                                                role: "user".into(),
-                                                                text: q.clone(),
-                                                                attachments: att.clone(),
-                                                                parts: Vec::new(),
-                                                            });
-                                                            view.launch_new_ask(q, att, gen, cx);
-                                                        } else {
-                                                            view.turns.push(Turn {
-                                                                role: "user".into(),
-                                                                text: q.clone(),
-                                                                attachments: att.clone(),
-                                                                parts: Vec::new(),
-                                                            });
-                                                            view.launch_follow_up(q, att, gen, cx);
-                                                        }
-                                                        view.transcript_scroll.scroll_to_bottom();
-                                                        cx.notify();
-                                                    }
-                                                })
+                                                guard("ask retry click", || view.retry_last(cx))
                                             }))
                                             .child("Retry"),
                                     )
@@ -5139,27 +5693,37 @@ impl AskView {
                                 .flex_col()
                                 .child(
                                     div()
-                                        .id("ask-transcript")
-                                        .debug_selector(|| "ask-transcript".to_string())
+                                        .relative()
                                         .flex_1()
                                         .min_h_0()
                                         .w_full()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.transcript_scroll)
-                                        .px(px(24.0))
-                                        .py(px(18.0))
+                                        .flex()
+                                        .flex_col()
+                                        .child(noted(self.transcript_bounds.clone()))
                                         .child(
                                             div()
+                                                .id("ask-transcript")
+                                                .debug_selector(|| "ask-transcript".to_string())
+                                                .flex_1()
+                                                .min_h_0()
                                                 .w_full()
-                                                .max_w(px(READING_MAX_WIDTH))
-                                                .mx_auto()
-                                                .when(show_hero, |el| {
-                                                    el.min_h_full().justify_center()
-                                                })
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(TURN_GAP))
-                                                .children(transcript_items),
+                                                .overflow_y_scroll()
+                                                .track_scroll(&self.transcript_scroll)
+                                                .px(px(24.0))
+                                                .py(px(18.0))
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .max_w(px(READING_MAX_WIDTH))
+                                                        .mx_auto()
+                                                        .when(show_hero, |el| {
+                                                            el.min_h_full().justify_center()
+                                                        })
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(TURN_GAP))
+                                                        .children(transcript_items),
+                                                ),
                                         ),
                                 )
                                 .when(!docked_items.is_empty(), |col| {
