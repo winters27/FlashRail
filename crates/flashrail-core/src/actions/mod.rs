@@ -2834,11 +2834,11 @@ impl Action for ForgetConversation {
     }
 
     async fn run(&self, ctx: &ActionCtx, object: &Object) -> Result<Outcome, String> {
-        if !ctx.core.chat.forget(&object.target) {
+        if !ctx.core.chat.holds(&object.target) {
             return Err("That conversation is already gone.".to_string());
         }
 
-        ctx.core.chat.save(ctx.core);
+        crate::commands::ai::ai_forget(ctx.core, object.target.clone()).await;
         Ok(Outcome::done(format!("Forgot {}", object.title)))
     }
 }

@@ -467,6 +467,15 @@ pub fn recorded(
     delay: std::time::Duration,
     answer: impl Fn(usize, &str) -> String + Send + 'static,
 ) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    recorded_in_pieces(times, move |index, body| vec![(delay, answer(index, body))])
+}
+
+/// As [`recorded`], each answer written as pieces, each after its own wait: a stand-in that pauses
+/// part way through a stream or a refusal. A piece the client no longer reads is dropped quietly.
+pub fn recorded_in_pieces(
+    times: usize,
+    answer: impl Fn(usize, &str) -> Vec<(std::time::Duration, String)> + Send + 'static,
+) -> (u16, std::thread::JoinHandle<Vec<String>>) {
     use std::io::{Read, Write};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
@@ -508,14 +517,23 @@ pub fn recorded(
                     break String::new();
                 }
             };
-            let reply = answer(index, &body);
+            let pieces = answer(index, &body);
             bodies.push(body);
-            std::thread::sleep(delay);
-            let _ = stream.write_all(reply.as_bytes());
+            for (wait, piece) in pieces {
+                std::thread::sleep(wait);
+                if stream.write_all(piece.as_bytes()).and_then(|()| stream.flush()).is_err() {
+                    break;
+                }
+            }
         }
         bodies
     });
     (port, serving)
+}
+
+/// The open conversation's id, which a follow-up names.
+pub fn open_chat(core: &'static Core) -> String {
+    flashrail_core::commands::ai::ai_opened(core).0.expect("an open conversation")
 }
 
 /// A streamed answer of `words`, ending the stream.

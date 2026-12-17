@@ -557,6 +557,8 @@ impl Core {
     /// `stopping` is set before the stop begins, so a `start` racing it starts nothing.
     pub fn shutdown(&self) -> &StopReport {
         self.stopping.store(true, Ordering::SeqCst);
+        self.halt.stop();
+        self.approval.refuse_everything();
         self.recording.shutdown();
         self.stopped.get_or_init(|| {
             let deadline = Instant::now() + SHUTDOWN_BOUND;
@@ -566,6 +568,15 @@ impl Core {
             // Abandonable: a display mode set back cannot be cancelled, so the quit waits for it
             // only within the bound, on a stop of its own that the threads' stop does not raise.
             let owed = self.questions.end_all();
+            // Let a turn that was just stopped finish saving what arrived and publish `AiDone`
+            // before the runtime cancels every task; bounded by the shutdown deadline.
+            if self.chat.gate.try_lock().is_err() {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let _ = self
+                    .threads
+                    .handle()
+                    .block_on(async { tokio::time::timeout(left, self.chat.gate.lock()).await });
+            }
             let never = crate::threads::Stop::default();
             let paying = (!owed.is_empty())
                 .then(|| {

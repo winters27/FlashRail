@@ -361,6 +361,12 @@ pub fn known(name: &str) -> bool {
     CATALOGUE.iter().any(|tool| tool.name == name)
 }
 
+/// Whether the tool changes something once allowed, so a stop waits for it to finish rather than
+/// cutting it off; every other tool only reads and can be abandoned.
+pub fn acts(name: &str) -> bool {
+    name == "run_action"
+}
+
 /// Runs one, and answers with what it found.
 ///
 /// Every failure is an answer rather than an error. A tool that cannot read

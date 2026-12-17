@@ -21,7 +21,7 @@ use flashrail_core::commands::ai;
 use flashrail_core::core::Core;
 use serde_json::json;
 
-use crate::support::{answering, answering_each, core_in, data_dir, json_ok, stand_in, DataDir, QUIET_PREFS_JSON};
+use crate::support::{answering, answering_each, core_in, data_dir, json_ok, open_chat, stand_in, DataDir, QUIET_PREFS_JSON};
 
 const BONJOUR: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
     data: {\"choices\":[{\"delta\":{\"content\":\"bon\"}}]}\n\n\
@@ -379,14 +379,14 @@ fn a_new_question_uses_the_default_while_another_chat_is_open() {
     let (local_port, local) = answering(0, BONJOUR.to_string());
     let (_temp, core) = two_answerers(google_port, local_port, "gemini-3.8-flash");
 
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     let id = open_id(core);
     let switched = block(core, ai::ai_switch(core, Some(id.clone()), "local".into(), "a-model".into())).expect("switched");
     let row = switched.iter().find(|summary| summary.id == id).expect("the row");
     assert_eq!(row.who.as_ref().map(|who| who.provider_id.as_str()), Some("local"));
     assert_eq!(ai_settings(core).provider, "google", "a chat with answers changes only itself");
 
-    assert_eq!(block(core, ai::ai_ask(core, "something new".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "something new".into(), None)), Ok("bonjour".to_string()));
     assert_eq!(google.join().expect("served").len(), 2);
     assert!(local.join().expect("served").is_empty());
 }
@@ -397,10 +397,10 @@ fn a_follow_up_uses_its_own_conversation() {
     let (local_port, local) = answering(1, BONJOUR.to_string());
     let (_temp, core) = two_answerers(google_port, local_port, "gemini-3.8-flash");
 
-    block(core, ai::ai_ask(core, "hello".into(), None)).expect("answered");
+    block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)).expect("answered");
     let id = open_id(core);
     block(core, ai::ai_switch(core, Some(id), "local".into(), "a-model".into())).expect("switched");
-    assert_eq!(block(core, ai::ai_follow_up(core, "again".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_follow_up(core, ai::ai_turn_token(), open_chat(core), "again".into(), None)), Ok("bonjour".to_string()));
 
     assert_eq!(google.join().expect("served").len(), 1);
     let asked = local.join().expect("served");
@@ -414,9 +414,9 @@ fn fix_on_a_past_row_changes_only_that_row() {
     let (google_port, google) = answering(2, BONJOUR.to_string());
     let (_temp, core) = two_answerers(google_port, 1, "gemini-3.8-flash");
 
-    block(core, ai::ai_ask(core, "one".into(), None)).expect("answered");
-    ai::ai_new(core);
-    block(core, ai::ai_ask(core, "two".into(), None)).expect("answered");
+    block(core, ai::ai_ask(core, ai::ai_turn_token(), "one".into(), None)).expect("answered");
+    block(core, ai::ai_new(core));
+    block(core, ai::ai_ask(core, ai::ai_turn_token(), "two".into(), None)).expect("answered");
     google.join().expect("served");
 
     let rows = block(core, ai::ai_conversations(core));
@@ -445,7 +445,7 @@ fn a_fix_in_a_chat_whose_first_question_failed_keeps_the_default() {
     let (google_port, google) = answering_each(vec![reply]);
     let (_temp, core) = two_answerers(google_port, 1, "gemini-3.8-flash");
 
-    assert!(block(core, ai::ai_ask(core, "one".into(), None)).is_err(), "the first question fails");
+    assert!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "one".into(), None)).is_err(), "the first question fails");
     google.join().expect("served");
     let rows = block(core, ai::ai_conversations(core));
     let one = rows.iter().find(|summary| summary.title == "one").expect("one").id.clone();
@@ -493,7 +493,7 @@ fn switching_is_refused_mid_turn() {
     });
     let (_temp, core) = only_local(port);
 
-    let asking = core.run(ai::ai_ask(core, "hello".into(), None));
+    let asking = core.run(ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None));
     wait_for("the question to be in flight", || {
         block(core, ai::ai_conversations(core))
             .first()
@@ -516,7 +516,7 @@ fn a_key_typed_as_a_question_is_not_sent_or_stored() {
     let (_temp, core) = only_local(1);
     let key = google_key('q');
 
-    let refused = block(core, ai::ai_ask(core, format!("my key is {key}, is it valid?"), None));
+    let refused = block(core, ai::ai_ask(core, ai::ai_turn_token(), format!("my key is {key}, is it valid?"), None));
     assert_eq!(
         refused,
         Err("That message holds what looks like a Google Gemini API key, so FlashRail didn't send it.".to_string())
@@ -524,7 +524,7 @@ fn a_key_typed_as_a_question_is_not_sent_or_stored() {
     assert!(block(core, ai::ai_conversations(core)).is_empty(), "a conversation was begun");
     assert!(ai::ai_transcript(core).is_empty());
 
-    let refused = block(core, ai::ai_follow_up(core, key.clone(), None));
+    let refused = block(core, ai::ai_follow_up(core, ai::ai_turn_token(), "chat:1".into(), key.clone(), None));
     assert!(refused.is_err());
     assert!(block(core, ai::ai_conversations(core)).is_empty(), "the follow-up was stored");
     assert!(!format!("{refused:?}").contains(&key));
@@ -564,7 +564,7 @@ fn a_free_tier_429_teaches_the_plan_and_a_2xx_clears_it() {
     let (port, served) = answering_each(vec![free_tier_429(), BONJOUR.to_string()]);
     let (_temp, core) = two_answerers(port, 1, "gemini-3.8-flash");
 
-    assert!(block(core, ai::ai_ask(core, "hello".into(), None)).is_err());
+    assert!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)).is_err());
     let facts = core.keys.get("google").expect("learned");
     assert_eq!(facts.fingerprint, fingerprint(&google_key('c')));
     assert!(matches!(facts.plan, Plan::Free { source: PlanSource::Seen, .. }), "{:?}", facts.plan);
@@ -572,7 +572,7 @@ fn a_free_tier_429_teaches_the_plan_and_a_2xx_clears_it() {
     let who = block(core, ai::ai_conversations(core))[0].who.clone().expect("who");
     assert_eq!(who.standing.health, Health::NotOnPlan);
 
-    assert_eq!(block(core, ai::ai_follow_up(core, "again".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_follow_up(core, ai::ai_turn_token(), open_chat(core), "again".into(), None)), Ok("bonjour".to_string()));
     served.join().expect("served");
     let facts = core.keys.get("google").expect("learned");
     assert!(facts.refused.is_empty(), "{:?}", facts.refused);
@@ -585,11 +585,11 @@ fn a_paid_answer_beats_free_evidence() {
     let (port, served) = answering_each(vec![free_tier_429(), BONJOUR.to_string()]);
     let (_temp, core) = two_answerers(port, 1, "gemini-3.8-flash");
 
-    assert!(block(core, ai::ai_ask(core, "hello".into(), None)).is_err());
+    assert!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)).is_err());
     assert!(matches!(core.keys.get("google").expect("learned").plan, Plan::Free { .. }));
 
     block(core, ai::ai_switch(core, None, "google".into(), "gemini-4-neon".into())).expect("switched");
-    assert_eq!(block(core, ai::ai_ask(core, "paid".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "paid".into(), None)), Ok("bonjour".to_string()));
     let asked = served.join().expect("served");
     assert!(asked[1].contains("gemini-4-neon"), "{}", asked[1]);
 
@@ -833,7 +833,7 @@ fn spending_names_a_custom_service_by_its_name() {
             "model": "a-model",
         }]
     })));
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     served.join().expect("served");
 
     let spending = ai::ai_spending(core);
@@ -888,7 +888,7 @@ fn a_free_model_answered_under_its_paid_id_is_priced_free() {
     };
     core.keys.reset("openrouter", &fingerprint(&key), "ffff", Verdict::Accepted, Some(listing), NOW);
 
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     let asked = served.join().expect("served");
     assert!(asked[0].contains("google/gemma-4-31b-it:free"), "{}", asked[0]);
     let spent = ai::ai_spent(core);

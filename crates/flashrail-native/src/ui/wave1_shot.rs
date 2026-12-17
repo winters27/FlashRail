@@ -1105,6 +1105,7 @@ fn health_rows(open: &str) -> Vec<Summary> {
             effort: String::new(),
             band: None,
         }),
+        pinned: false,
     })
     .collect()
 }

@@ -8,6 +8,7 @@
     "AiUsed": { "kind": "object", "keys": ["id", "ok"], "from": "src-tauri/src/ai/chat.rs:55 Used" },
     "AiDone": { "kind": "object", "keys": ["model", "usage", "durationMs", "generatingMs", "cost", "spent"], "from": "src-tauri/src/ai/chat.rs:66 Finished" },
     "AiFailed": { "kind": "string", "from": "src-tauri/src/ai/chat.rs:1046" },
+    "AiTurn": { "kind": "object", "keys": ["token", "conversation"], "from": "none: native, added with one turn at a time (D-B17, R-B38)" },
     "AiThought": { "kind": "object", "keys": ["ms"], "from": "none: native, added with effort levels (D-B17)" },
     "AiNoted": { "kind": "object", "keys": ["words"], "from": "none: native, added with effort levels (D-B17)" },
     "ClipboardChanged": { "kind": "null", "from": "src-tauri/src/clipboard/monitor.rs:100" },

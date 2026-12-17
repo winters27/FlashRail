@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod ai_effort;
 pub mod ai_keys;
+pub mod ai_turns;
 pub mod automation;
 pub mod diagnostics;
 pub mod extension_updates;

@@ -114,7 +114,8 @@ impl AskBrain for CoreAskBrain {
     fn ai_ask(&self, question: String, attachments: Vec<Attached>) -> Answer<Result<String, String>> {
         let core = self.0;
         let att = (!attachments.is_empty()).then_some(attachments);
-        let work = core.run(flashrail_core::commands::ai::ai_ask(core, question, att));
+        let token = flashrail_core::commands::ai::ai_turn_token();
+        let work = core.run(flashrail_core::commands::ai::ai_ask(core, token, question, att));
         Box::pin(async move {
             work.await
                 .ok()
@@ -130,9 +131,15 @@ impl AskBrain for CoreAskBrain {
     ) -> Answer<Result<String, String>> {
         let core = self.0;
         let att = (!attachments.is_empty()).then_some(attachments);
-        let work = core.run(flashrail_core::commands::ai::ai_follow_up(
-            core, question, att,
-        ));
+        let token = flashrail_core::commands::ai::ai_turn_token();
+        let work = core.run(async move {
+            match flashrail_core::commands::ai::ai_opened(core).0 {
+                Some(conversation) => {
+                    flashrail_core::commands::ai::ai_follow_up(core, token, conversation, question, att).await
+                }
+                None => flashrail_core::commands::ai::ai_ask(core, token, question, att).await,
+            }
+        });
         Box::pin(async move {
             work.await
                 .ok()
@@ -151,7 +158,7 @@ impl AskBrain for CoreAskBrain {
     fn ai_new(&self) -> Answer<()> {
         let core = self.0;
         let work = core.run(async move {
-            flashrail_core::commands::ai::ai_new(core);
+            flashrail_core::commands::ai::ai_new(core).await;
         });
         Box::pin(async move {
             let _ = work.await;
@@ -161,7 +168,7 @@ impl AskBrain for CoreAskBrain {
     fn ai_resume(&self, id: String) -> Answer<Result<(Vec<Turn>, Spent), String>> {
         let core = self.0;
         let work = core.run(async move {
-            let turns = flashrail_core::commands::ai::ai_resume(core, id)?;
+            let turns = flashrail_core::commands::ai::ai_resume(core, id).await?;
             let spent = flashrail_core::commands::ai::ai_spent(core);
             Ok((turns, spent))
         });

@@ -6,7 +6,8 @@ use crate::ai::catalog::{
     keys, plans, recognize, words, Choices, KeyCard, KeyCheck, KeyFacts, PlanChoice, Service, ServiceSpend, Spending,
     Standing, Surface,
 };
-use crate::ai::chat::{Answerer, Spent, Summary, Turn};
+use crate::ai::approval::StopReason;
+use crate::ai::chat::{AiTurn, Answerer, Answering, Redo, Spent, Summary, Turn, TurnBegun, TurnGuard};
 use crate::ai::openai::Attached;
 use crate::ai::provider::{self, chosen, what_is_missing, Provider};
 use crate::core::Core;
@@ -268,19 +269,10 @@ pub fn ai_clear(core: &'static Core) {
 /// not have to reassemble it from the events.
 pub async fn ai_ask(
     core: &'static Core,
+    token: u64,
     question: String,
     attachments: Option<Vec<Attached>>,
 ) -> Result<String, String> {
-    if let Some(screened) = recognize::screen(&question) {
-        return Err(screened.words);
-    }
-    let settings = core.prefs.inner.lock().await.ai.clone();
-    let facts = core.keys.all();
-    let (answering, effort) = turn_setup(chosen(&settings).as_ref(), &settings.providers, &facts, None)?;
-    let standing = standing_in(&settings, &facts, None);
-    if standing.blocks_send {
-        return Err(standing.sentence);
-    }
     let attachments = attachments.unwrap_or_default();
 
     // Before the request, not after: the conversation is named by its first
@@ -295,40 +287,244 @@ pub async fn ai_ask(
         question.clone()
     };
 
-    core.chat.begin(&naming, crate::state::now_seconds());
-    core.chat.set_open_answerer(Answerer { provider: answering.id.clone(), model: answering.model.clone(), effort });
-    core.chat.save(core);
-
-    let answer = crate::ai::chat::ask(core, &answering, effort, &question, attachments).await;
-    core.chat.save(core);
-    answer
+    turn(core, token, Target::New(naming), Kind::Ask(question, attachments)).await
 }
 
-/// Asks the next question of the conversation already open.
+/// Asks the next question of `conversation`, opening it first when another is open.
 pub async fn ai_follow_up(
     core: &'static Core,
+    token: u64,
+    conversation: String,
     question: String,
     attachments: Option<Vec<Attached>>,
 ) -> Result<String, String> {
-    if let Some(screened) = recognize::screen(&question) {
-        return Err(screened.words);
-    }
-    let recorded = core.chat.answerer_of_open();
-    let settings = core.prefs.inner.lock().await.ai.clone();
-    let facts = core.keys.all();
-    let (answering, effort) = turn_setup(chosen(&settings).as_ref(), &settings.providers, &facts, recorded.as_ref())?;
-    let standing = standing_in(&settings, &facts, recorded.as_ref());
-    if standing.blocks_send {
-        return Err(standing.sentence);
-    }
+    turn(core, token, Target::Named(conversation), Kind::Ask(question, attachments.unwrap_or_default())).await
+}
 
-    let answer =
-        crate::ai::chat::ask(core, &answering, effort, &question, attachments.unwrap_or_default()).await;
-    if answer.is_ok() && recorded.is_none() && core.chat.answerer_of_open().is_none() {
-        core.chat.set_open_answerer(Answerer { provider: answering.id.clone(), model: answering.model.clone(), effort });
+/// Answers the last question of `conversation` again; the new answer replaces the old one only
+/// once it has arrived whole.
+pub async fn ai_again(core: &'static Core, token: u64, conversation: String) -> Result<String, String> {
+    turn(core, token, Target::Named(conversation), Kind::Again).await
+}
+
+/// Replaces the `from_last`-th question of `conversation` counted back from the last (0 is the
+/// last) with `text` and answers it, when that question still reads `expected`; what followed it is
+/// replaced only once the new answer has arrived whole.
+pub async fn ai_edit(
+    core: &'static Core,
+    token: u64,
+    conversation: String,
+    from_last: usize,
+    expected: String,
+    text: String,
+) -> Result<String, String> {
+    turn(core, token, Target::Named(conversation), Kind::Edit { from_last, expected, text }).await
+}
+
+/// A token for the next turn a window starts, so it can tell that turn's events and stop it.
+pub fn ai_turn_token() -> u64 {
+    crate::ai::chat::turn_token()
+}
+
+/// Stops the turn started with `token`: the one running, or one still waiting, which then answers
+/// "Stopped." without running.
+pub fn ai_stop_turn(core: &'static Core, token: u64) {
+    if core.chat.stop_turn(token, || core.halt.stop_for(StopReason::Person)) {
+        refuse_what_the_turn_asked(core);
+    }
+}
+
+/// The open conversation's id, what was said in it and what it has cost, read together.
+pub fn ai_opened(core: &'static Core) -> (Option<String>, Vec<Turn>, Spent) {
+    core.chat.opened()
+}
+
+/// Everything said in one conversation, open or filed, with what it has cost; it is not opened.
+pub fn ai_transcript_of(core: &'static Core, id: String) -> Option<(Vec<Turn>, Spent)> {
+    core.chat.transcript_of(&id)
+}
+
+/// The longest a chat's name may be, in characters.
+const NAME_MOST: usize = 80;
+
+/// Names a conversation: trimmed, each run of spaces folded to one, cut at 80 characters; an
+/// empty name is refused.
+pub async fn ai_rename(core: &'static Core, id: String, title: String) -> Result<Vec<Summary>, String> {
+    let folded: String = title.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(NAME_MOST).collect();
+    let name = folded.trim_end();
+    if name.is_empty() {
+        return Err(words::name_needed());
+    }
+    if !core.chat.rename(&id, name) {
+        return Err(words::chat_deleted());
     }
     core.chat.save(core);
+    Ok(summaries_with_who(core).await)
+}
+
+/// Pins or unpins a conversation, and answers with the list.
+pub async fn ai_pin(core: &'static Core, id: String, pinned: bool) -> Vec<Summary> {
+    if core.chat.pin(&id, pinned) {
+        core.chat.save(core);
+    }
+    summaries_with_who(core).await
+}
+
+/// A conversation as Markdown, for the clipboard.
+pub fn ai_export(core: &'static Core, id: String) -> Option<String> {
+    core.chat.export(&id)
+}
+
+/// Where a turn lands: a new conversation named by its first question, or one already here.
+enum Target {
+    New(String),
+    Named(String),
+}
+
+/// What a turn does.
+enum Kind {
+    Ask(String, Vec<Attached>),
+    Again,
+    Edit { from_last: usize, expected: String, text: String },
+}
+
+/// One turn, in R-B41's order: screen it and check it can be sent; stop a turn running; wait for
+/// the gate; open its conversation and publish `AiTurn`; check what it replaces is still there and
+/// resolve who answers from the settings as they are now; run it; and end it with `AiDone` or
+/// `AiFailed` before the gate is let go.
+async fn turn(core: &'static Core, token: u64, target: Target, kind: Kind) -> Result<String, String> {
+    match &kind {
+        Kind::Ask(question, attachments) => {
+            if let Some(screened) = recognize::screen(question) {
+                return Err(screened.words);
+            }
+            if question.trim().is_empty() && attachments.is_empty() {
+                return Err("there is nothing to ask".to_string());
+            }
+        }
+        Kind::Edit { text, .. } => {
+            if let Some(screened) = recognize::screen(text) {
+                return Err(screened.words);
+            }
+        }
+        Kind::Again => {}
+    }
+    {
+        let recorded = match &target {
+            Target::Named(id) => core.chat.answerer_of(id),
+            Target::New(_) => None,
+        };
+        let settings = core.prefs.inner.lock().await.ai.clone();
+        let facts = core.keys.all();
+        turn_setup(chosen(&settings).as_ref(), &settings.providers, &facts, recorded.as_ref())?;
+        let standing = standing_in(&settings, &facts, recorded.as_ref());
+        if standing.blocks_send {
+            return Err(standing.sentence);
+        }
+    }
+
+    let held = hold(core, Some(token), StopReason::Asked).await?;
+
+    let now = crate::state::now_seconds();
+    let id = match &target {
+        Target::New(naming) => {
+            core.chat.begin(naming, now);
+            core.chat.open_id().unwrap_or_default()
+        }
+        Target::Named(id) => {
+            if !core.chat.resume(id, now) {
+                return Err(words::chat_deleted());
+            }
+            id.clone()
+        }
+    };
+    core.bus.publish::<AiTurn>(TurnBegun { token, conversation: id.clone() });
+    let mut guard = TurnGuard::new(core);
+
+    let changed = match &kind {
+        Kind::Ask(..) => false,
+        Kind::Again => core.chat.asked_from_last(&id, 0).is_none(),
+        Kind::Edit { from_last, expected, .. } => core.chat.asked_from_last(&id, *from_last).as_deref() != Some(expected.as_str()),
+    };
+    if changed {
+        let why = words::chat_changed();
+        guard.failed(&why);
+        return Err(why);
+    }
+    let recorded = core.chat.answerer_of(&id);
+    let settings = core.prefs.inner.lock().await.ai.clone();
+    let facts = core.keys.all();
+    let (answering, effort) = match turn_setup(chosen(&settings).as_ref(), &settings.providers, &facts, recorded.as_ref()) {
+        Ok(setup) => setup,
+        Err(why) => {
+            guard.failed(&why);
+            return Err(why);
+        }
+    };
+    let answerer = Answerer { provider: answering.id.clone(), model: answering.model.clone(), effort };
+    if matches!(target, Target::New(_)) {
+        core.chat.set_open_answerer(answerer.clone());
+    }
+    core.chat.save(core);
+
+    let locate = crate::ai::claude_code::locate;
+    let how = Answering { provider: &answering, effort, locate: &locate, since: held.since };
+    let answer = match kind {
+        Kind::Ask(question, attachments) => crate::ai::chat::asked(core, how, &question, attachments, &mut guard).await,
+        Kind::Again => crate::ai::chat::redo(core, how, Redo::Again, &mut guard).await,
+        Kind::Edit { from_last, text, .. } => crate::ai::chat::redo(core, how, Redo::Edit { from_last, text }, &mut guard).await,
+    };
+    if answer.is_ok() && core.chat.answerer_of(&id).is_none() {
+        core.chat.set_answerer(&id, answerer, false);
+    }
+    core.chat.save(core);
+    drop(guard);
+    drop(held);
     answer
+}
+
+/// The gate, held for one turn or one change of which conversation is open.
+struct Held {
+    _gate: tokio::sync::MutexGuard<'static, ()>,
+    core: &'static Core,
+    token: Option<u64>,
+    since: u64,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(token) = self.token {
+            self.core.chat.turn_over(token);
+        }
+    }
+}
+
+/// Takes the gate, first stopping the turn that holds it for `reason`; "Stopped." when the turn of
+/// `token` was stopped while it waited.
+async fn hold(core: &'static Core, token: Option<u64>, reason: StopReason) -> Result<Held, String> {
+    let gate = match core.chat.gate.try_lock() {
+        Ok(gate) => gate,
+        Err(_) => {
+            if let Some(token) = token {
+                core.chat.waits(token);
+            }
+            core.halt.stop_for(reason);
+            refuse_what_the_turn_asked(core);
+            core.chat.gate.lock().await
+        }
+    };
+    let since = match token {
+        Some(token) => core.chat.takes_turn(token, || core.halt.mark()).ok_or_else(|| "Stopped.".to_string())?,
+        None => core.halt.mark(),
+    };
+    Ok(Held { _gate: gate, core, token, since })
+}
+
+/// A card still waiting is part of the turn being stopped, and so is a question one of its actions
+/// asked in the launcher.
+fn refuse_what_the_turn_asked(core: &'static Core) {
+    core.approval.refuse_everything();
+    core.questions.withdraw_model(core);
 }
 
 /// Who answers a turn and the level it sends (R-B21): the recorded answerer's provider with its
@@ -471,10 +667,7 @@ pub fn ai_limits() -> crate::ai::files::Limits {
 /// away would make the button one nobody dares press.
 pub fn ai_stop(core: &'static Core) {
     core.halt.stop();
-    // A card still waiting is part of the turn being stopped, and so is a question one of its
-    // actions asked in the launcher.
-    core.approval.refuse_everything();
-    core.questions.withdraw_model(core);
+    refuse_what_the_turn_asked(core);
 }
 
 /// Reads a file into something that can be handed to a model.
@@ -654,9 +847,16 @@ pub async fn ai_conversations(core: &'static Core) -> Vec<Summary> {
 ///
 /// Answers with what is left, so the list that asked can redraw without a
 /// second call and without working out for itself what removing one did.
+///
+/// Forgetting the open one first stops a turn running in it and waits for that turn to end.
 pub async fn ai_forget(core: &'static Core, id: String) -> Vec<Summary> {
+    let held = match core.chat.open_id() {
+        Some(open) if open == id => hold(core, None, StopReason::Opened).await.ok(),
+        _ => None,
+    };
     core.chat.forget(&id);
     core.chat.save(core);
+    drop(held);
     summaries_with_who(core).await
 }
 
@@ -694,19 +894,38 @@ pub fn ai_forget_all(core: &'static Core) {
 ///
 /// Not `ai_clear`, which forgets everything. The one set aside is still
 /// offered back from the root list until it goes stale.
-pub fn ai_new(core: &'static Core) {
+///
+/// A turn running in the open one is stopped first, and ends before it is set aside.
+pub async fn ai_new(core: &'static Core) {
+    if core.chat.open_id().is_none() {
+        return;
+    }
+    let held = hold(core, None, StopReason::Opened).await;
     core.chat.set_aside();
     core.chat.save(core);
+    drop(held);
 }
 
 /// Reopens a conversation, and answers with everything said in it.
-pub fn ai_resume(core: &'static Core, id: String) -> Result<Vec<Turn>, String> {
+///
+/// Opening another than the open one first stops a turn running and waits for it to end, so its
+/// answer lands in its own conversation.
+pub async fn ai_resume(core: &'static Core, id: String) -> Result<Vec<Turn>, String> {
     let chat = &core.chat;
+    if !chat.holds(&id) {
+        return Err("That conversation is no longer here.".to_string());
+    }
+    let held = match chat.open_id() {
+        Some(open) if open == id => None,
+        _ => Some(hold(core, None, StopReason::Opened).await),
+    };
     if !chat.resume(&id, crate::state::now_seconds()) {
         return Err("That conversation is no longer here.".to_string());
     }
+    let turns = chat.transcript();
+    drop(held);
 
-    Ok(chat.transcript())
+    Ok(turns)
 }
 
 /// Checks a pasted key and saves it when its service accepts it.

@@ -8,6 +8,7 @@
     { "name": "flashrail://ai-used", "type": "AiUsed", "file": "crates/flashrail-core/src/ai/chat.rs", "class": "change" },
     { "name": "flashrail://ai-done", "type": "AiDone", "file": "crates/flashrail-core/src/ai/chat.rs", "class": "change" },
     { "name": "flashrail://ai-failed", "type": "AiFailed", "file": "crates/flashrail-core/src/ai/chat.rs", "class": "change" },
+    { "name": "flashrail://ai-turn", "type": "AiTurn", "file": "crates/flashrail-core/src/ai/chat.rs", "class": "change" },
     { "name": "flashrail://ai-thought", "type": "AiThought", "file": "crates/flashrail-core/src/ai/chat.rs", "class": "change" },
     { "name": "flashrail://ai-noted", "type": "AiNoted", "file": "crates/flashrail-core/src/ai/chat.rs", "class": "change" },
     { "name": "clipboard:changed", "type": "ClipboardChanged", "file": "crates/flashrail-core/src/clipboard/monitor.rs", "class": "change" },

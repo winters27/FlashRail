@@ -83,6 +83,7 @@ fn chat(id: &str, age: i64, open: bool, stands: Standing) -> Summary {
         age,
         open,
         who: Some(who(stands)),
+        pinned: false,
     }
 }
 

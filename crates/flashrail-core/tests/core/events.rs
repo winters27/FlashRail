@@ -79,6 +79,10 @@ fn every_event() -> Vec<Sample> {
             "AiFailed",
             "The service did not answer.".to_string(),
         ),
+        sample::<flashrail_core::ai::chat::AiTurn>(
+            "AiTurn",
+            flashrail_core::ai::chat::TurnBegun { token: 7, conversation: "chat:3".to_string() },
+        ),
         sample::<flashrail_core::ai::chat::AiThought>(
             "AiThought",
             flashrail_core::ai::chat::Thought { ms: 3_400 },

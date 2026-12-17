@@ -410,6 +410,19 @@ pub fn start(
     working: &Path,
     provider: &Provider,
 ) -> Result<crate::helper::AsyncHelper, String> {
+    start_in(core, binary, arguments, working, provider, None)
+}
+
+/// Starts the binary inside `tree` when one is given, so dropping `tree` on a
+/// stop ends the whole process tree (including what a `.cmd` wrapper spawned).
+pub fn start_in(
+    core: &'static crate::core::Core,
+    binary: &Path,
+    arguments: Vec<String>,
+    working: &Path,
+    provider: &Provider,
+    tree: Option<&crate::job::Job>,
+) -> Result<crate::helper::AsyncHelper, String> {
     use crate::helper::{Io, Spec};
 
     let mut command = Spec::new(binary);
@@ -427,7 +440,7 @@ pub fn start(
         command.env(name, value);
     }
 
-    core.spawn_helper_async(&command, None)
+    core.spawn_helper_async(&command, tree)
         .map_err(|err| format!("could not start Claude Code: {err}"))
 }
 

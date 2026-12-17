@@ -41,7 +41,7 @@ fn talked() -> (crate::support::DataDir, &'static Core) {
     let (port, serving) = answering(1, BONJOUR.to_string());
     let temp = set_up(port);
     let core = core_in(temp.path()).core;
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     serving.join().expect("served");
     (temp, core)
 }
@@ -203,14 +203,14 @@ fn ai_ask() {
     let temp = crate::support::data_dir();
     let core = core_in(temp.path()).core;
     assert_eq!(
-        block(core, ai::ai_ask(core, "hello".into(), None)),
+        block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)),
         Err("Nothing is set up to answer. Choose a provider in Settings.".to_string())
     );
 
     let (port, serving) = answering(1, BONJOUR.to_string());
     let local = set_up(port);
     let core = core_in(local.path()).core;
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     let asked = serving.join().expect("served");
     assert!(asked[0].starts_with("POST /v1/chat/completions "), "{}", asked[0]);
     let conversations = block(core, ai::ai_conversations(core));
@@ -224,10 +224,10 @@ fn ai_follow_up() {
     let (port, serving) = answering(2, BONJOUR.to_string());
     let temp = set_up(port);
     let core = core_in(temp.path()).core;
-    block(core, ai::ai_ask(core, "hello".into(), None)).expect("answered");
+    block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)).expect("answered");
 
     assert_eq!(
-        block(core, ai::ai_follow_up(core, "again".into(), None)),
+        block(core, ai::ai_follow_up(core, ai::ai_turn_token(), crate::support::open_chat(core), "again".into(), None)),
         Ok("bonjour".to_string())
     );
     serving.join().expect("served");
@@ -381,7 +381,7 @@ fn ai_forget_all() {
 fn ai_new() {
     let (_temp, core) = talked();
 
-    ai::ai_new(core);
+    block(core, ai::ai_new(core));
     assert!(ai::ai_transcript(core).is_empty());
     let all = block(core, ai::ai_conversations(core));
     assert_eq!(all.len(), 1);
@@ -393,16 +393,16 @@ fn ai_new() {
 fn ai_resume() {
     let (_temp, core) = talked();
     let id = block(core, ai::ai_conversations(core))[0].id.clone();
-    ai::ai_new(core);
+    block(core, ai::ai_new(core));
 
-    let back: Vec<(String, String)> = ai::ai_resume(core, id)
+    let back: Vec<(String, String)> = block(core, ai::ai_resume(core, id))
         .expect("resumed")
         .into_iter()
         .map(|turn| (turn.role, turn.text))
         .collect();
     assert_eq!(back, vec![turn("user", "hello"), turn("assistant", "bonjour")]);
     assert_eq!(
-        ai::ai_resume(core, "nobody".into()).err(),
+        block(core, ai::ai_resume(core, "nobody".into())).err(),
         Some("That conversation is no longer here.".to_string())
     );
 }

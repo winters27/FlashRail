@@ -29,11 +29,14 @@
 //! window appends it, so the first words are on screen while the rest is still
 //! being written.
 
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use super::approval::{Halt, StopReason};
 use super::catalog::effort::Effort;
 use super::openai::{Attached, Message, Part, Usage};
 use super::provider::{Provider, Wire};
@@ -433,6 +436,7 @@ struct Answer {
     text: String,
     parts: Vec<Part>,
     finished: Finished,
+    stopped: bool,
 }
 
 /// How long the offer to go back to a conversation lasts, in seconds.
@@ -519,6 +523,18 @@ fn trim(messages: &mut Vec<Message>) {
     }
 }
 
+/// Keeps every pinned conversation and the first [`KEEP_PAST`] of the rest, in order.
+fn keep_newest(past: &mut Vec<Conversation>) {
+    let mut unpinned = 0;
+    past.retain(|one| {
+        if one.pinned {
+            return true;
+        }
+        unpinned += 1;
+        unpinned <= KEEP_PAST
+    });
+}
+
 /// Where they are kept.
 ///
 /// Plain JSON beside the rest of Flashrail's own files, which is what the clipboard
@@ -574,7 +590,7 @@ const TITLE: usize = 80;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Conversation {
-    /// Unique for as long as Flashrail runs, which is as long as these live.
+    /// Unique across restarts: new ids are minted past the largest saved one.
     pub id: String,
     /// The first question, which is what it is called.
     pub title: String,
@@ -597,6 +613,16 @@ pub struct Conversation {
     answerer: Option<Answerer>,
     #[serde(skip)]
     session_cost: f64,
+    /// Kept at the top of the list and outside the cap on how many are kept.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pinned: bool,
+    /// Named by the person, so editing the first question leaves the title alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    named: bool,
+}
+
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 impl Conversation {
@@ -623,6 +649,8 @@ pub struct Summary {
     /// Who answers it and how that stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub who: Option<super::catalog::Who>,
+    /// Listed first and never dropped by the cap.
+    pub pinned: bool,
 }
 
 /// Which day a conversation was last spoken to, as the list of them groups it.
@@ -689,6 +717,24 @@ pub struct Chat {
     /// that got in first would replace every conversation with an empty list,
     /// and nothing about that failure looks like a failure.
     read_the_file: std::sync::atomic::AtomicBool,
+    /// Held by the one turn running, and by anything that changes which conversation is open.
+    pub gate: tokio::sync::Mutex<()>,
+    turns: Mutex<Turns>,
+}
+
+/// Which turn holds the gate, which wait for it, and which of those were stopped while waiting.
+#[derive(Default)]
+struct Turns {
+    running: Option<u64>,
+    waiting: HashSet<u64>,
+    cancelled: HashSet<u64>,
+}
+
+static NEXT_TURN: AtomicU64 = AtomicU64::new(1);
+
+/// A token no other turn in this process has, for a view to name the turn it starts.
+pub fn turn_token() -> u64 {
+    NEXT_TURN.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Default)]
@@ -707,7 +753,7 @@ impl Held {
     fn file_the_open_one(&mut self) {
         if let Some(finished) = self.open.take() {
             self.past.insert(0, finished);
-            self.past.truncate(KEEP_PAST);
+            keep_newest(&mut self.past);
         }
     }
 
@@ -722,6 +768,8 @@ impl Held {
             session: None,
             answerer: None,
             session_cost: 0.0,
+            pinned: false,
+            named: false,
         });
     }
 
@@ -821,20 +869,7 @@ impl Chat {
             return Vec::new();
         };
 
-        let Some(open) = held.open.as_ref() else {
-            return Vec::new();
-        };
-
-        open.messages
-            .iter()
-            .filter(|message| message.role != "system")
-            .map(|message| Turn {
-                role: message.role.clone(),
-                text: message.content.clone(),
-                attachments: message.attachments.clone(),
-                parts: message.parts.clone(),
-            })
-            .collect()
+        held.open.as_ref().map(turns_of).unwrap_or_default()
     }
 
     /// Every conversation, newest first.
@@ -859,11 +894,129 @@ impl Chat {
                 age: now.saturating_sub(one.last).max(0),
                 open,
                 who: None,
+                pinned: one.pinned,
             })
             .collect();
 
-        all.sort_by(|a, b| a.age.cmp(&b.age));
+        all.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(a.age.cmp(&b.age)));
         all
+    }
+
+    /// Everything said in one conversation, open or filed, with what it has cost.
+    pub fn transcript_of(&self, id: &str) -> Option<(Vec<Turn>, Spent)> {
+        let mut held = self.held.lock().ok()?;
+        let found = held.find(id)?;
+        Some((turns_of(found), found.spent))
+    }
+
+    /// The open conversation's id, what was said in it and what it has cost, read in one lock.
+    pub fn opened(&self) -> (Option<String>, Vec<Turn>, Spent) {
+        let Ok(held) = self.held.lock() else {
+            return (None, Vec::new(), Spent::default());
+        };
+        match held.open.as_ref() {
+            Some(open) => (Some(open.id.clone()), turns_of(open), open.spent),
+            None => (None, Vec::new(), Spent::default()),
+        }
+    }
+
+    /// Names one; false when it is not here.
+    pub fn rename(&self, id: &str, title: &str) -> bool {
+        let Ok(mut held) = self.held.lock() else {
+            return false;
+        };
+        let Some(found) = held.find(id) else {
+            return false;
+        };
+        found.title = title.to_string();
+        found.named = true;
+        true
+    }
+
+    /// Pins or unpins one; false when it is not here.
+    pub fn pin(&self, id: &str, pinned: bool) -> bool {
+        let Ok(mut held) = self.held.lock() else {
+            return false;
+        };
+        let Some(found) = held.find(id) else {
+            return false;
+        };
+        found.pinned = pinned;
+        true
+    }
+
+    /// One conversation as Markdown: its title, then each question and answer (D-B12).
+    pub fn export(&self, id: &str) -> Option<String> {
+        let mut held = self.held.lock().ok()?;
+        let found = held.find(id)?;
+        let mut blocks = vec![format!("# {}", found.title)];
+        for message in &found.messages {
+            match message.role.as_str() {
+                "user" => {
+                    let mut block = format!("**You:** {}", message.content.trim());
+                    if !message.attachments.is_empty() {
+                        let names: Vec<&str> = message.attachments.iter().map(|one| one.name.as_str()).collect();
+                        block.push_str(&format!("\n_Attached: {}_", names.join(", ")));
+                    }
+                    blocks.push(block);
+                }
+                "assistant" => blocks.push(format!("**AI:** {}", message.content.trim())),
+                _ => {}
+            }
+        }
+        Some(blocks.join("\n\n"))
+    }
+
+    /// The text of the `from_last`-th question counted back from the last one (0 is the last).
+    pub fn asked_from_last(&self, id: &str, from_last: usize) -> Option<String> {
+        let mut held = self.held.lock().ok()?;
+        let found = held.find(id)?;
+        let at = question_from_last(&found.messages, from_last)?;
+        Some(found.messages[at].content.clone())
+    }
+
+    /// Whether a conversation with this id is here, open or filed.
+    pub fn holds(&self, id: &str) -> bool {
+        self.held.lock().ok().is_some_and(|mut held| held.find(id).is_some())
+    }
+
+    /// Notes a command waiting for the gate with `token`.
+    pub(crate) fn waits(&self, token: u64) {
+        self.turns.lock().unwrap_or_else(|p| p.into_inner()).waiting.insert(token);
+    }
+
+    /// Gives the gate's turn to `token`, marking the halt in the same step; `None` when that token
+    /// was stopped while it waited.
+    pub(crate) fn takes_turn(&self, token: u64, mark: impl FnOnce() -> u64) -> Option<u64> {
+        let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        turns.waiting.remove(&token);
+        if turns.cancelled.remove(&token) {
+            return None;
+        }
+        turns.running = Some(token);
+        Some(mark())
+    }
+
+    /// The turn of `token` is over.
+    pub(crate) fn turn_over(&self, token: u64) {
+        let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        if turns.running == Some(token) {
+            turns.running = None;
+        }
+    }
+
+    /// Stops the turn of `token`: true when it is the one running, which `stop` is then called for
+    /// in the same step; a command still waiting with it gives up when it reaches the gate.
+    pub(crate) fn stop_turn(&self, token: u64, stop: impl FnOnce()) -> bool {
+        let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        if turns.running == Some(token) {
+            stop();
+            return true;
+        }
+        if turns.waiting.contains(&token) {
+            turns.cancelled.insert(token);
+        }
+        false
     }
 
     /// What was said in one, whichever one it is, as plain text.
@@ -944,10 +1097,23 @@ impl Chat {
         let saved: Vec<Conversation> = crate::json_store::load_list(&dir.join(FILE), &SCHEMA);
 
         if let Ok(mut held) = self.held.lock() {
-            held.past = saved.into_iter().take(KEEP_PAST).collect();
-            // Past whatever the file held, so a restart cannot mint an id that
-            // a saved conversation already has.
-            held.begun = held.past.len() as u64;
+            let mut past = saved;
+            keep_newest(&mut past);
+            let mut begun = past
+                .iter()
+                .filter_map(|one| one.id.strip_prefix("chat:")?.parse::<u64>().ok())
+                .max()
+                .unwrap_or(0);
+            let mut seen = HashSet::new();
+            for one in &mut past {
+                if !seen.insert(one.id.clone()) {
+                    begun += 1;
+                    one.id = format!("chat:{begun}");
+                    seen.insert(one.id.clone());
+                }
+            }
+            held.past = past;
+            held.begun = begun;
         }
 
         self.read_the_file
@@ -1125,7 +1291,7 @@ impl Chat {
         }
     }
 
-    fn open_id(&self) -> Option<String> {
+    pub(crate) fn open_id(&self) -> Option<String> {
         self.held.lock().ok()?.open.as_ref().map(|open| open.id.clone())
     }
 
@@ -1185,6 +1351,160 @@ impl Chat {
             }
         }
     }
+
+    fn mark_asking(&self, id: &str) {
+        if let Ok(mut held) = self.held.lock() {
+            held.asking = Some(id.to_string());
+        }
+    }
+
+    /// What a replacing turn sends, whether its question already has an answer, and Edit's new
+    /// message; `None` when the open conversation is not `id` or the question is not there.
+    fn replacing(&self, id: &str, redo: Redo) -> Option<(Vec<Message>, bool, Replacing)> {
+        let held = self.held.lock().ok()?;
+        let open = held.open.as_ref().filter(|open| open.id == id)?;
+        match redo {
+            Redo::Again => {
+                let at = question_from_last(&open.messages, 0)?;
+                let answered = open.messages[at + 1..].iter().any(|message| message.role == "assistant");
+                Some((open.messages[..=at].to_vec(), answered, Replacing::Again))
+            }
+            Redo::Edit { from_last, text } => {
+                let at = question_from_last(&open.messages, from_last)?;
+                let kept: Vec<Attached> = open.messages[at]
+                    .attachments
+                    .iter()
+                    .filter(|attached| !attached.body.is_empty())
+                    .cloned()
+                    .collect();
+                let message = Message::with(text.trim(), kept);
+                let mut context = open.messages[..at].to_vec();
+                context.push(message.clone());
+                Some((context, true, Replacing::Edit { from_last, message }))
+            }
+        }
+    }
+
+    /// Puts a replacing turn's answer in place, in one step on the open conversation, when that is
+    /// still `id`: Again replaces everything after the last question, Edit replaces its question and
+    /// everything after it.
+    fn commit(&self, id: &str, replacing: &Replacing, answer: Message, session: Option<(Option<String>, f64)>, now: i64) -> bool {
+        let Ok(mut held) = self.held.lock() else {
+            return false;
+        };
+        let Some(open) = held.open.as_mut().filter(|open| open.id == id) else {
+            return false;
+        };
+        match replacing {
+            Replacing::Again => {
+                let Some(at) = question_from_last(&open.messages, 0) else {
+                    return false;
+                };
+                open.messages.truncate(at + 1);
+            }
+            Replacing::Edit { from_last, message } => {
+                let Some(at) = question_from_last(&open.messages, *from_last) else {
+                    return false;
+                };
+                let first = open.messages.iter().position(|one| one.role == "user") == Some(at);
+                if first && !open.named {
+                    let naming = match message.attachments.first() {
+                        Some(attached) if message.content.trim().is_empty() => attached.name.clone(),
+                        _ => message.content.clone(),
+                    };
+                    open.title = shorten(&naming);
+                }
+                open.messages.truncate(at);
+                open.messages.push(message.clone());
+            }
+        }
+        open.messages.push(answer);
+        if let Some((session, total)) = session {
+            open.session = session;
+            open.session_cost = total;
+        }
+        open.last = now;
+        trim(&mut open.messages);
+        true
+    }
+}
+
+/// What a turn that replaces an answer does to its conversation.
+pub enum Redo {
+    /// Answers the last question again.
+    Again,
+    /// Replaces the `from_last`-th question counted back from the last (0 is the last) with
+    /// `text`, keeping those of its attachments that still hold their content, and answers it.
+    Edit { from_last: usize, text: String },
+}
+
+enum Replacing {
+    Again,
+    Edit { from_last: usize, message: Message },
+}
+
+/// Opened by `AiTurn` and closed by `AiDone` or `AiFailed`: publishes `AiFailed` when it is
+/// dropped before [`TurnGuard::ended`], so every turn's block of events ends.
+pub struct TurnGuard {
+    core: &'static crate::core::Core,
+    ended: bool,
+}
+
+impl TurnGuard {
+    pub fn new(core: &'static crate::core::Core) -> Self {
+        Self { core, ended: false }
+    }
+
+    /// The turn published its own `AiDone` or `AiFailed`.
+    pub fn ended(&mut self) {
+        self.ended = true;
+    }
+
+    /// Ends the turn with `why`.
+    pub fn failed(&mut self, why: &str) {
+        self.core.chat.settle();
+        self.core.bus.publish::<AiFailed>(why.to_string());
+        self.ended();
+    }
+
+    fn done(&mut self, finished: Finished) {
+        self.core.chat.settle();
+        self.core.bus.publish::<AiDone>(finished);
+        self.ended();
+    }
+}
+
+impl Drop for TurnGuard {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.failed("Stopped.");
+        }
+    }
+}
+
+fn turns_of(conversation: &Conversation) -> Vec<Turn> {
+    conversation
+        .messages
+        .iter()
+        .filter(|message| message.role != "system")
+        .map(|message| Turn {
+            role: message.role.clone(),
+            text: message.content.clone(),
+            attachments: message.attachments.clone(),
+            parts: message.parts.clone(),
+        })
+        .collect()
+}
+
+/// Where the `from_last`-th question counted back from the last one sits (0 is the last).
+fn question_from_last(messages: &[Message], from_last: usize) -> Option<usize> {
+    messages
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, message)| message.role == "user")
+        .nth(from_last)
+        .map(|(at, _)| at)
 }
 
 fn cli_turn_cost(total: Option<f64>, stopped: bool, session_cost: f64) -> (Option<f64>, f64) {
@@ -1348,6 +1668,22 @@ impl crate::bus::Event for AiFailed {
     type Payload = String;
 }
 
+/// Which turn the events that follow belong to, until its `AiDone` or `AiFailed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnBegun {
+    pub token: u64,
+    pub conversation: String,
+}
+
+/// A turn has the gate and knows its conversation; its own events follow.
+pub struct AiTurn;
+
+impl crate::bus::Event for AiTurn {
+    const NAME: &'static str = "flashrail://ai-turn";
+    type Payload = TurnBegun;
+}
+
 /// How long a model thought before its first words, for a service that streamed no thinking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1378,7 +1714,8 @@ impl crate::bus::Event for AiNoted {
     type Payload = Noted;
 }
 
-/// Asks the next thing, and streams the answer to the window.
+/// Asks the next thing in the open conversation without taking the turn gate, and streams the
+/// answer to the window.
 ///
 /// The question is remembered before the request rather than after, so a
 /// conversation that fails half way still shows what was asked. The answer is
@@ -1402,13 +1739,39 @@ pub async fn ask_finding_cli(
     question: &str,
     attachments: Vec<Attached>,
 ) -> Result<String, String> {
+    let since = core.halt.mark();
+    let mut guard = TurnGuard::new(core);
+    let answering = Answering { provider, effort, locate, since };
+    asked(core, answering, question, attachments, &mut guard).await
+}
+
+/// Who answers one turn, the level it sends, where Claude Code is found, and the halt's mark
+/// taken when the turn began.
+pub struct Answering<'a> {
+    pub provider: &'a Provider,
+    pub effort: Option<Effort>,
+    pub locate: &'a (dyn Fn() -> Option<std::path::PathBuf> + Sync),
+    pub since: u64,
+}
+
+/// The turn of a question asked in the open conversation: the question is stored, the answer is
+/// stored when it arrives, stopped or not, and the turn ends with `AiDone` or `AiFailed`.
+pub async fn asked(
+    core: &'static crate::core::Core,
+    answering: Answering<'_>,
+    question: &str,
+    attachments: Vec<Attached>,
+    guard: &mut TurnGuard,
+) -> Result<String, String> {
     let question = question.trim();
 
     // Something handed over is a question in itself. "What is this" with a
     // screenshot attached and nothing typed is the most ordinary thing
     // somebody does with a picture.
     if question.is_empty() && attachments.is_empty() {
-        return Err("there is nothing to ask".to_string());
+        let why = "there is nothing to ask".to_string();
+        guard.failed(&why);
+        return Err(why);
     }
 
     let chat = &core.chat;
@@ -1418,72 +1781,176 @@ pub async fn ask_finding_cli(
     );
 
     let began = Instant::now();
-    let turn = TurnOf { conversation: chat.open_id(), effort };
+    let provider = answering.provider;
+    let turn = TurnOf { conversation: chat.open_id(), effort: answering.effort };
 
     let answer = match provider.wire {
-        Wire::ClaudeCode => through_the_cli(core, locate, provider, question).await,
-        Wire::OpenAi => over_http(core, provider, &chat.context(), turn).await,
-        // Anthropic's own format is not written yet. Saying so is better than
-        // sending it a request shaped for somebody else and reporting whatever
-        // it says about that.
-        Wire::Anthropic => Err(
-            "Flashrail cannot speak to that one yet. Reach Anthropic through Claude \
-             Code, or through a gateway that speaks the common format."
-                .to_string(),
-        ),
+        Wire::ClaudeCode => {
+            let remember = |session: String| core.chat.set_session(session);
+            through_the_cli(
+                core,
+                answering.locate,
+                provider,
+                &chat.context(),
+                chat.session(),
+                chat.session_cost(),
+                &remember,
+                answering.since,
+            )
+            .await
+            .map(|(answer, total)| {
+                chat.set_session_cost(total);
+                answer
+            })
+        }
+        Wire::OpenAi => over_http(core, provider, &chat.context(), turn, answering.since, &core.halt).await,
+        Wire::Anthropic => Err(no_anthropic_wire()),
     };
 
     match answer {
         Ok(mut answer) => {
-            // Measured here rather than by either transport, so the two
-            // cannot disagree about what a turn's length means. Claude Code
-            // says how long it took as well, and this one includes starting
-            // it, which is the number somebody waited through.
-            answer.finished.duration_ms = began.elapsed().as_millis() as u64;
-
-            // Priced here, once, whichever way it came; then counted into the
-            // conversation, so what the window is told is the total and not
-            // something it has to add up for itself.
-            price(
-                &mut answer.finished,
-                &provider.model,
-                super::provider::is_on_this_network(&provider.base_url),
-            );
-            answer.finished.billed = billed_of(core, provider, &answer.finished.model);
-
+            settle_the_bill(core, provider, &mut answer, began);
+            let text = answer.text.clone();
             chat.said(
                 Message::assistant(&answer.text).with_parts(answer.parts),
                 crate::state::now_seconds(),
             );
             answer.finished.spent = chat.spend(&answer.finished);
-
-            // And against the provider, which outlives the conversation.
-            let answered_by = if answer.finished.model.is_empty() {
-                provider.model.as_str()
-            } else {
-                answer.finished.model.as_str()
-            };
-            let ledger = &core.ledger;
-            ledger.record(
-                &provider.id,
-                answered_by,
-                &answer.finished,
-                crate::state::now_seconds(),
-                &super::ledger::day_key(crate::dates::today()),
-            );
-            ledger.save(core);
-
-            core
-                .bus
-                .publish::<AiDone>(answer.finished);
-            Ok(answer.text)
+            record(core, provider, &answer.finished);
+            if answer.stopped {
+                say_why_it_stopped(core);
+            }
+            guard.done(answer.finished);
+            Ok(text)
         }
         Err(why) => {
-            chat.settle();
-            core.bus.publish::<AiFailed>(why.clone());
+            guard.failed(&why);
             Err(why)
         }
     }
+}
+
+/// The turn of an Again or an Edit in the open conversation. The stored conversation is untouched
+/// while it runs; its answer replaces the old one only when it ends unstopped with words, or when
+/// there was no answer to replace, and is counted either way.
+pub async fn redo(
+    core: &'static crate::core::Core,
+    answering: Answering<'_>,
+    redo: Redo,
+    guard: &mut TurnGuard,
+) -> Result<String, String> {
+    let chat = &core.chat;
+    let prepared = chat.open_id().and_then(|id| chat.replacing(&id, redo).map(|prepared| (id, prepared)));
+    let Some((id, (context, answered, replacing))) = prepared else {
+        let why = super::catalog::words::chat_changed();
+        guard.failed(&why);
+        return Err(why);
+    };
+    if let Replacing::Edit { message, .. } = &replacing {
+        if message.content.is_empty() && message.attachments.is_empty() {
+            let why = "there is nothing to ask".to_string();
+            guard.failed(&why);
+            return Err(why);
+        }
+    }
+    chat.mark_asking(&id);
+
+    let began = Instant::now();
+    let provider = answering.provider;
+    let session: Mutex<Option<String>> = Mutex::new(None);
+    let answer = match provider.wire {
+        Wire::ClaudeCode => {
+            let remember = |found: String| *session.lock().unwrap_or_else(|p| p.into_inner()) = Some(found);
+            through_the_cli(core, answering.locate, provider, &context, None, 0.0, &remember, answering.since)
+                .await
+                .map(|(answer, total)| (answer, Some(total)))
+        }
+        Wire::OpenAi => {
+            let turn = TurnOf { conversation: Some(id.clone()), effort: answering.effort };
+            over_http(core, provider, &context, turn, answering.since, &core.halt)
+                .await
+                .map(|answer| (answer, None))
+        }
+        Wire::Anthropic => Err(no_anthropic_wire()),
+    };
+
+    match answer {
+        Ok((mut answer, total)) => {
+            settle_the_bill(core, provider, &mut answer, began);
+            let text = answer.text.clone();
+            let kept = answered && (answer.stopped || text.trim().is_empty());
+            if !kept {
+                let session = total.map(|total| (session.lock().unwrap_or_else(|p| p.into_inner()).take(), total));
+                let message = Message::assistant(&text).with_parts(std::mem::take(&mut answer.parts));
+                chat.commit(&id, &replacing, message, session, crate::state::now_seconds());
+            }
+            answer.finished.spent = chat.spend(&answer.finished);
+            record(core, provider, &answer.finished);
+            if kept {
+                let words = if answer.stopped {
+                    super::catalog::words::stopped_kept()
+                } else {
+                    super::catalog::words::empty_kept()
+                };
+                core.bus.publish::<AiNoted>(Noted { words });
+            } else if answer.stopped {
+                say_why_it_stopped(core);
+            }
+            guard.done(answer.finished);
+            Ok(text)
+        }
+        Err(why) => {
+            guard.failed(&why);
+            Err(why)
+        }
+    }
+}
+
+/// Anthropic's own format is not written yet. Saying so is better than sending it a request shaped
+/// for somebody else and reporting whatever it says about that.
+fn no_anthropic_wire() -> String {
+    "Flashrail cannot speak to that one yet. Reach Anthropic through Claude \
+     Code, or through a gateway that speaks the common format."
+        .to_string()
+}
+
+/// Times and prices a turn once, whichever way it came, and decides who pays for it.
+fn settle_the_bill(core: &'static crate::core::Core, provider: &Provider, answer: &mut Answer, began: Instant) {
+    answer.finished.duration_ms = began.elapsed().as_millis() as u64;
+    price(
+        &mut answer.finished,
+        &provider.model,
+        super::provider::is_on_this_network(&provider.base_url),
+    );
+    answer.finished.billed = billed_of(core, provider, &answer.finished.model);
+}
+
+/// Counts a turn against its provider, which outlives the conversation.
+fn record(core: &'static crate::core::Core, provider: &Provider, finished: &Finished) {
+    let answered_by = if finished.model.is_empty() {
+        provider.model.as_str()
+    } else {
+        finished.model.as_str()
+    };
+    let ledger = &core.ledger;
+    ledger.record(
+        &provider.id,
+        answered_by,
+        finished,
+        crate::state::now_seconds(),
+        &super::ledger::day_key(crate::dates::today()),
+    );
+    ledger.save(core);
+}
+
+/// The one sentence under an answer stopped from somewhere else; nothing when the person stopped it.
+fn say_why_it_stopped(core: &'static crate::core::Core) {
+    let words = match core.halt.reason() {
+        StopReason::Person => return,
+        StopReason::Asked => super::catalog::words::stopped_asked(),
+        StopReason::Opened => super::catalog::words::stopped_opened(),
+    };
+    core.bus.publish::<AiNoted>(Noted { words });
 }
 
 /// How many times one question may go round before the answer is written.
@@ -1506,6 +1973,8 @@ async fn over_http(
     provider: &Provider,
     messages: &[Message],
     turn: TurnOf,
+    since: u64,
+    stop: &Halt,
 ) -> Result<Answer, String> {
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
@@ -1523,15 +1992,15 @@ async fn over_http(
 
     // The number this turn started at. Everything below asks whether it has
     // moved, which is the only thing "stop" means.
-    let since = core.halt.mark();
-    let give_up = || core.halt.stopped(since);
+    let give_up = || stop.stopped(since);
 
     let mut sending = Sending {
         core,
         client: &client,
         provider,
         service: super::catalog::Service::of(provider),
-        give_up: &give_up,
+        stop,
+        since,
         conversation: turn.conversation,
         levels: super::catalog::effort::levels_here(provider, &provider.model, core.keys.get(&provider.id).as_ref()),
         effort: turn.effort,
@@ -1560,7 +2029,7 @@ async fn over_http(
     };
 
     let local = super::provider::is_on_this_network(&provider.base_url);
-    let done = |telling: Telling, mut finished: Finished| {
+    let done = |telling: Telling, mut finished: Finished, stopped: bool| {
         if !local && finished.cost.is_none() {
             if let Some(usage) = finished.usage {
                 let answered = if finished.model.is_empty() { provider.model.as_str() } else { finished.model.as_str() };
@@ -1572,6 +2041,7 @@ async fn over_http(
             text: telling.whole.clone(),
             parts: telling.finish(),
             finished,
+            stopped,
         }
     };
 
@@ -1603,14 +2073,11 @@ async fn over_http(
         // What arrived is still an answer. Somebody who stops a reply has
         // usually read enough of it, and throwing it away would be its own
         // small betrayal.
-        if said.stopped || said.calls.is_empty() {
-            return Ok(done(telling, finished));
+        if said.stopped {
+            return Ok(done(telling, finished, true));
         }
-
-        // Checked again between steps: a stop pressed while a tool was running
-        // should not be followed by another request.
-        if give_up() {
-            return Ok(done(telling, finished));
+        if said.calls.is_empty() {
+            return Ok(done(telling, finished, false));
         }
 
         // The turn back in full: what it said, then the calls it asked for.
@@ -1619,6 +2086,10 @@ async fn over_http(
         conversation.push(Message::calling(said.text.clone(), said.calls.clone()));
 
         for call in &said.calls {
+            if give_up() {
+                return Ok(done(telling, finished, true));
+            }
+
             let name = call.function.name.clone();
             let arguments: serde_json::Value =
                 serde_json::from_str(&call.function.arguments).unwrap_or(serde_json::Value::Null);
@@ -1636,7 +2107,15 @@ async fn over_http(
                 }),
             );
 
-            let found = super::tools::run(core, &name, &arguments).await;
+            let found = if super::tools::acts(&name) {
+                super::tools::run(core, &name, &arguments).await
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = stop.stopping(since) => return Ok(done(telling, finished, true)),
+                    found = super::tools::run(core, &name, &arguments) => found,
+                }
+            };
 
             // A tool never fails as an `Err`; it answers with an `error`
             // field, which is what a failure looks like from here.
@@ -1652,6 +2131,12 @@ async fn over_http(
             conversation.push(Message::answered(&call.id, found.to_string()));
         }
 
+        // Checked again after the tools: a stop pressed while one was running
+        // should not be followed by another request.
+        if give_up() {
+            return Ok(done(telling, finished, true));
+        }
+
         // Every round after the first is one the person is waiting through, so
         // the last is spent answering rather than looking something else up.
         if step + 1 == MOST_STEPS {
@@ -1662,17 +2147,13 @@ async fn over_http(
         }
     }
 
-    if give_up() {
-        return Ok(done(telling, finished));
-    }
-
     // One more, with no tools, so a model that kept calling them still ends
     // with words rather than with nothing.
     let said = heard_back(sending.ask(&conversation, None, &mut telling).await)?;
 
     add_up(&mut finished, &said);
 
-    Ok(done(telling, finished))
+    Ok(done(telling, finished, said.stopped))
 }
 
 struct TurnOf {
@@ -1687,7 +2168,8 @@ struct Sending<'a> {
     client: &'a reqwest::Client,
     provider: &'a Provider,
     service: super::catalog::Service,
-    give_up: &'a (dyn Fn() -> bool + Sync),
+    stop: &'a Halt,
+    since: u64,
     conversation: Option<String>,
     levels: Option<super::catalog::effort::Levels>,
     effort: Option<Effort>,
@@ -1702,18 +2184,29 @@ impl Sending<'_> {
         effort: Option<Effort>,
         telling: &mut Telling,
     ) -> Result<super::openai::Said, super::openai::AskFailure> {
-        use super::openai::Piece;
+        use super::openai::{First, Heard, Piece};
         let core = self.core;
+        let shown = effort.or(self.levels.as_ref().and_then(|levels| levels.usual));
+        let may_think = shown.is_some_and(|level| level != Effort::Off);
+        let asked = Instant::now();
         super::openai::ask_heard(
             self.client,
             self.provider,
             messages,
             tools,
             effort.map(|level| (self.service, level)),
-            self.give_up,
-            |piece| match piece {
-                Piece::Text(text) => tell(core, telling, Told::Text(text)),
-                Piece::Thinking(thought) => tell(core, telling, Told::Thinking(thought)),
+            (self.stop, self.since),
+            |heard| match heard {
+                Heard::Began(First::Text) if may_think => {
+                    let ms = asked.elapsed().as_millis() as u64;
+                    if ms >= SILENT_THINKING_MS {
+                        telling.thought_silently(ms);
+                        core.bus.publish::<AiThought>(Thought { ms });
+                    }
+                }
+                Heard::Began(_) => {}
+                Heard::Piece(Piece::Text(text)) => tell(core, telling, Told::Text(text)),
+                Heard::Piece(Piece::Thinking(thought)) => tell(core, telling, Told::Thinking(thought)),
             },
         )
         .await
@@ -1725,7 +2218,7 @@ impl Sending<'_> {
         tools: Option<&serde_json::Value>,
         telling: &mut Telling,
     ) -> Result<super::openai::Said, super::openai::AskFailure> {
-        use super::openai::{AskFailure, First};
+        use super::openai::AskFailure;
 
         let said = match (self.once(messages, tools, self.effort, telling).await, self.effort) {
             (Err(AskFailure::Refused(refused)), Some(level)) if refused.status == 400 && !self.accepted_with_effort => {
@@ -1745,13 +2238,6 @@ impl Sending<'_> {
             }
             (failed, _) => return failed,
         };
-
-        let shown = self.effort.or(self.levels.as_ref().and_then(|levels| levels.usual));
-        let thought = said.first == First::Text && shown.is_some_and(|level| level != Effort::Off);
-        if let Some(ms) = said.first_after_ms.filter(|ms| thought && *ms >= SILENT_THINKING_MS) {
-            telling.thought_silently(ms);
-            self.core.bus.publish::<AiThought>(Thought { ms });
-        }
         Ok(said)
     }
 
@@ -1872,16 +2358,28 @@ pub async fn the_toolset(
 
 /// Through the Claude Code binary, on the subscription.
 ///
-/// Only the new question is sent: the CLI holds the conversation and is asked
-/// to continue the session it gave us last time.
+/// Only the new question, the last message of `context`, is sent when there
+/// is a session to `resume`: the CLI holds the conversation. Without one the
+/// conversation so far is carried in the question. Each session id the CLI
+/// reports goes to `on_session`; the answer comes back with the session's new
+/// running cost, counted from `baseline`.
 async fn through_the_cli(
     core: &'static crate::core::Core,
     locate: &(dyn Fn() -> Option<std::path::PathBuf> + Sync),
     provider: &Provider,
-    question: &str,
-) -> Result<Answer, String> {
+    context: &[Message],
+    resume: Option<String>,
+    baseline: f64,
+    on_session: &(dyn Fn(String) + Sync),
+    since: u64,
+) -> Result<(Answer, f64), String> {
     use super::claude_code::Event;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let Some((last, before)) = context.split_last() else {
+        return Err("there is nothing to ask".to_string());
+    };
+    let question = last.content.as_str();
 
     let binary = locate().ok_or_else(|| {
         "Claude Code is not installed, or not somewhere Flashrail can find it. \
@@ -1900,16 +2398,17 @@ async fn through_the_cli(
     // opened once and this is where that happens.
     let tools = the_toolset(core, &data_dir).await;
 
-    let chat = &core.chat;
-    let session = chat.session();
+    let session = resume;
     let handed = match session {
         Some(_) => question.to_string(),
-        None => carried(&chat.context(), question),
+        None => carried(before, question),
     };
 
     // The reason for the folder is in `claude_code.rs`: a session that is not
-    // bare runs the hooks and servers of wherever it starts.
-    let mut child = super::claude_code::start(
+    // bare runs the hooks and servers of wherever it starts. A per-turn tree
+    // job ends everything a `.cmd` wrapper or the CLI itself spawned on a stop.
+    let mut tree = crate::job::Job::new();
+    let mut child = super::claude_code::start_in(
         core,
         &binary,
         super::claude_code::arguments(
@@ -1921,6 +2420,7 @@ async fn through_the_cli(
         ),
         &working,
         provider,
+        tree.as_ref(),
     )?;
 
     // The question goes in on stdin, so a long one cannot run into a
@@ -1943,23 +2443,25 @@ async fn through_the_cli(
     let mut calls: std::collections::HashMap<usize, (String, String, String)> =
         std::collections::HashMap::new();
 
-    // Same rule as over HTTP: stop is the counter having moved. Checked per
-    // line received, which is where this loop wakes up anyway; a stop pressed
-    // while the CLI is silent takes effect on its next line.
-    let since = core.halt.mark();
-    let give_up = || core.halt.stopped(since);
-
     if let Some(stdout) = child.stdout.take() {
         let mut lines = BufReader::new(stdout).lines();
 
-        while let Ok(Some(line)) = lines.next_line().await {
-            if give_up() {
-                // Killed rather than left to finish. A stopped turn that kept
-                // its process would keep spending on an answer nobody reads.
-                let _ = child.kill().await;
-                stopped = true;
+        loop {
+            let line = tokio::select! {
+                biased;
+                _ = core.halt.stopping(since) => {
+                    // Killed rather than left to finish. A stopped turn that kept
+                    // its process would keep spending on an answer nobody reads.
+                    let _ = child.start_kill();
+                    drop(tree.take());
+                    stopped = true;
+                    break;
+                }
+                line = lines.next_line() => line,
+            };
+            let Ok(Some(line)) = line else {
                 break;
-            }
+            };
 
             match super::claude_code::parse_event(&line) {
                 Event::Text(piece) => tell(core, &mut telling, Told::Text(piece)),
@@ -1991,7 +2493,7 @@ async fn through_the_cli(
                 Event::CallAnswered { id, failed } => {
                     tell(core, &mut telling, Told::Used(Used { id, ok: !failed }))
                 }
-                Event::Session(id) => chat.set_session(id),
+                Event::Session(id) => on_session(id),
                 Event::Failed(why) => failure = Some(why),
                 Event::Done => {
                     let cost = super::claude_code::outcome(&line);
@@ -2008,26 +2510,26 @@ async fn through_the_cli(
 
     let _ = child.wait().await;
 
-    let (turn_cost, session_cost) = cli_turn_cost(finished.cost, stopped, chat.session_cost());
+    let (turn_cost, session_cost) = cli_turn_cost(finished.cost, stopped, baseline);
     finished.cost = turn_cost;
-    chat.set_session_cost(session_cost);
 
     let answer = Answer {
         text: telling.whole.clone(),
         parts: telling.finish(),
         finished,
+        stopped,
     };
 
     match failure {
         Some(why) => Err(why),
         // What arrived before the stop is still an answer, however little.
-        None if stopped => Ok(answer),
+        None if stopped => Ok((answer, session_cost)),
         None if answer.text.trim().is_empty() => Err(
             "Claude Code answered with nothing. It may need signing in: run \
                  `claude` once in a terminal."
                 .to_string(),
         ),
-        None => Ok(answer),
+        None => Ok((answer, session_cost)),
     }
 }
 

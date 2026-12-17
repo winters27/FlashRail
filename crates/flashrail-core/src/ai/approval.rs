@@ -310,9 +310,29 @@ impl crate::bus::Event for AiAsking {
 /// turn if the timing went badly. A turn remembers the number it started at
 /// and stops when the number is no longer that, which cannot reach past the
 /// turn it was meant for.
-#[derive(Default)]
 pub struct Halt {
-    at: std::sync::atomic::AtomicU64,
+    tx: tokio::sync::watch::Sender<u64>,
+    reason: Mutex<StopReason>,
+}
+
+/// Why the running turn was stopped, for the one sentence said about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// Escape or the Stop button.
+    Person,
+    /// Another surface asked a question.
+    Asked,
+    /// Another chat was opened or deleted.
+    Opened,
+}
+
+impl Default for Halt {
+    fn default() -> Self {
+        Self {
+            tx: tokio::sync::watch::Sender::new(0),
+            reason: Mutex::new(StopReason::Person),
+        }
+    }
 }
 
 impl Halt {
@@ -322,17 +342,35 @@ impl Halt {
 
     /// The number to remember, taken as a turn begins.
     pub fn mark(&self) -> u64 {
-        self.at.load(std::sync::atomic::Ordering::Relaxed)
+        *self.tx.borrow()
     }
 
-    /// Stops whatever is running.
+    /// Stops whatever is running, because the person asked to.
     pub fn stop(&self) {
-        self.at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.stop_for(StopReason::Person);
+    }
+
+    /// Stops whatever is running, remembering why.
+    pub fn stop_for(&self, reason: StopReason) {
+        *self.reason.lock().unwrap_or_else(|p| p.into_inner()) = reason;
+        self.tx.send_modify(|at| *at += 1);
     }
 
     /// Whether the turn that started at this number should give up.
     pub fn stopped(&self, since: u64) -> bool {
-        self.at.load(std::sync::atomic::Ordering::Relaxed) != since
+        *self.tx.borrow() != since
+    }
+
+    /// Resolves once the turn that started at this number is told to stop, including a stop made
+    /// before this was awaited.
+    pub async fn stopping(&self, since: u64) {
+        let mut seen = self.tx.subscribe();
+        let _ = seen.wait_for(|at| *at != since).await;
+    }
+
+    /// Why the last stop was made.
+    pub fn reason(&self) -> StopReason {
+        *self.reason.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 

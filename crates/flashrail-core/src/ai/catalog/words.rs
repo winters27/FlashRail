@@ -1073,6 +1073,56 @@ pub fn instructions_count(count: usize) -> String {
     format!("{} of 2,000", grouped(count as u64))
 }
 
+/// Said under an Again or Edit that was stopped before its answer replaced the old one.
+pub fn stopped_kept() -> String {
+    "Stopped, so the earlier answer was kept.".to_string()
+}
+
+/// Said under an Again or Edit whose new answer came back empty.
+pub fn empty_kept() -> String {
+    "The new answer came back empty, so the earlier one was kept.".to_string()
+}
+
+/// Said under an answer stopped by a question asked somewhere else.
+pub fn stopped_asked() -> String {
+    "Stopped because another question was asked.".to_string()
+}
+
+/// Said under an answer stopped by another chat being opened or deleted.
+pub fn stopped_opened() -> String {
+    "Stopped because another chat was opened.".to_string()
+}
+
+/// A turn named a chat that is no longer there.
+pub fn chat_deleted() -> String {
+    "That chat was deleted.".to_string()
+}
+
+/// An Edit or Again whose message moved before it ran.
+pub fn chat_changed() -> String {
+    "This chat changed. Open it again and retry.".to_string()
+}
+
+/// "notes.txt can't be sent again, so it's left out."
+pub fn edit_drops_attachment(name: &str) -> String {
+    format!("{name} can't be sent again, so it's left out.")
+}
+
+/// The editor's helper line when sending replaces more than one answer.
+pub fn edit_replaces() -> String {
+    "Sending replaces this message and everything after it.".to_string()
+}
+
+/// Again's tooltip.
+pub fn again_tooltip() -> String {
+    "Answer again. Replaces this answer.".to_string()
+}
+
+/// A rename left empty.
+pub fn name_needed() -> String {
+    "A chat needs a name.".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

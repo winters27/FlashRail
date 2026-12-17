@@ -566,6 +566,14 @@ pub enum Piece {
     Thinking(String),
 }
 
+/// What [`ask_heard`] hands over as a request is answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// The request's first output is of this kind; handed over just before that output.
+    Began(First),
+    Piece(Piece),
+}
+
 /// Asks, and hands each piece of the answer to `on_piece` as it arrives.
 ///
 /// Streaming rather than collecting, because the point of a launcher is that
@@ -589,10 +597,14 @@ pub async fn ask(
      * fail to compile with an error that names the await rather than this.
      */
     give_up: &(dyn Fn() -> bool + Sync),
-    on_piece: impl FnMut(Piece),
+    mut on_piece: impl FnMut(Piece),
 ) -> Result<Said, String> {
-    ask_heard(client, provider, messages, tools, None, give_up, on_piece)
-        .await
+    exchange(client, provider, messages, tools, None, Stopper::Asked(give_up), |heard| {
+        if let Heard::Piece(piece) = heard {
+            on_piece(piece);
+        }
+    })
+    .await
         .map_err(|failure| match failure {
             AskFailure::Refused(refused) => refused.sentence,
             AskFailure::Other(said) => said,
@@ -614,15 +626,50 @@ pub enum AskFailure {
     Other(String),
 }
 
-/// `ask`, keeping a refusal's status and body for whoever learns from them.
+/// `ask`, keeping a refusal's status and body for whoever learns from them, and ending as soon as
+/// the halt moves past the mark in `stop`: the send, a refusal's body and every wait for the next
+/// piece are each raced against it.
 pub async fn ask_heard(
     client: &reqwest::Client,
     provider: &Provider,
     messages: &[Message],
     tools: Option<&serde_json::Value>,
     effort: Option<(super::catalog::Service, super::catalog::effort::Effort)>,
-    give_up: &(dyn Fn() -> bool + Sync),
-    mut on_piece: impl FnMut(Piece),
+    stop: (&super::approval::Halt, u64),
+    on_heard: impl FnMut(Heard),
+) -> Result<Said, AskFailure> {
+    exchange(client, provider, messages, tools, effort, Stopper::Raced(stop.0, stop.1), on_heard).await
+}
+
+enum Stopper<'a> {
+    Asked(&'a (dyn Fn() -> bool + Sync)),
+    Raced(&'a super::approval::Halt, u64),
+}
+
+impl Stopper<'_> {
+    fn now(&self) -> bool {
+        match self {
+            Stopper::Asked(give_up) => give_up(),
+            Stopper::Raced(halt, mark) => halt.stopped(*mark),
+        }
+    }
+
+    async fn stopping(&self) {
+        match self {
+            Stopper::Asked(_) => std::future::pending::<()>().await,
+            Stopper::Raced(halt, mark) => halt.stopping(*mark).await,
+        }
+    }
+}
+
+async fn exchange(
+    client: &reqwest::Client,
+    provider: &Provider,
+    messages: &[Message],
+    tools: Option<&serde_json::Value>,
+    effort: Option<(super::catalog::Service, super::catalog::effort::Effort)>,
+    stopper: Stopper<'_>,
+    mut on_heard: impl FnMut(Heard),
 ) -> Result<Said, AskFailure> {
     use futures_util::StreamExt;
 
@@ -637,17 +684,27 @@ pub async fn ask_heard(
         request = request.header(name, value);
     }
 
+    let stopping = stopper.stopping();
+    tokio::pin!(stopping);
+    let stopped = || Said { stopped: true, ..Said::default() };
+
     let sent = std::time::Instant::now();
-    let response = request
-        .send()
-        .await
-        .map_err(|err| AskFailure::Other(format!("could not reach {}: {err}", provider.name)))?;
+    let response = tokio::select! {
+        biased;
+        _ = &mut stopping => return Ok(stopped()),
+        response = request.send() => response
+            .map_err(|err| AskFailure::Other(format!("could not reach {}: {err}", provider.name)))?,
+    };
 
     if !response.status().is_success() {
         let status = response.status().as_u16();
         // The body, because a provider's own message says far more than the
         // number does: a wrong model name and an unpaid account are both 400.
-        let said = response.text().await.unwrap_or_default();
+        let said = tokio::select! {
+            biased;
+            _ = &mut stopping => return Ok(stopped()),
+            said = response.text() => said.unwrap_or_default(),
+        };
         return Err(AskFailure::Refused(Refused { status, body: said.clone(), sentence: complaint(status, &said) }));
     }
 
@@ -664,10 +721,23 @@ pub async fn ask_heard(
     // included that would fall as the conversation grew.
     let mut first: Option<std::time::Instant> = None;
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = &mut stopping => None,
+            next = stream.next() => Some(next),
+        };
+        let Some(next) = next else {
+            said.stopped = true;
+            said.generating_ms = since(first);
+            return Ok(said);
+        };
+        let Some(chunk) = next else {
+            break;
+        };
         // Checked before the chunk is read rather than after, so a stop takes
         // effect on the next thing to arrive rather than one thing later.
-        if give_up() {
+        if stopper.now() {
             said.stopped = true;
             said.generating_ms = since(first);
             return Ok(said);
@@ -692,18 +762,19 @@ pub async fn ask_heard(
             if let Some(kind) = kind.filter(|_| first.is_none()) {
                 said.first = kind;
                 said.first_after_ms = Some(sent.elapsed().as_millis() as u64);
+                on_heard(Heard::Began(kind));
             }
 
             match event {
                 Event::Text(text) => {
                     first.get_or_insert_with(std::time::Instant::now);
                     said.text.push_str(&text);
-                    on_piece(Piece::Text(text));
+                    on_heard(Heard::Piece(Piece::Text(text)));
                 }
                 Event::Thinking(thought) => {
                     first.get_or_insert_with(std::time::Instant::now);
                     said.thinking.push_str(&thought);
-                    on_piece(Piece::Thinking(thought));
+                    on_heard(Heard::Piece(Piece::Thinking(thought)));
                 }
                 Event::Calling(piece) => {
                     first.get_or_insert_with(std::time::Instant::now);

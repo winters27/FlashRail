@@ -14,7 +14,7 @@ use flashrail_core::commands::ai;
 use flashrail_core::core::Core;
 use serde_json::{json, Value};
 
-use crate::support::{core_in, data_dir, json_ok, recorded, refused, streamed, DataDir, QUIET_PREFS_JSON};
+use crate::support::{core_in, data_dir, json_ok, open_chat, recorded, refused, streamed, DataDir, QUIET_PREFS_JSON};
 
 fn block<T>(core: &'static Core, work: impl std::future::Future<Output = T>) -> T {
     core.threads.handle().block_on(work)
@@ -109,7 +109,7 @@ fn gemini_flash_reads_its_usual_level_and_sends_the_one_chosen() {
     let cards = block(core, ai::ai_keys(core));
     assert_eq!(cards[0].effort.as_ref().expect("the default's card has a band").shown, Some(Effort::High));
 
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     let bodies = served.join().expect("served");
     assert_eq!(sent(&bodies[0]).as_deref(), Some("high"));
 
@@ -127,7 +127,7 @@ fn a_stored_level_the_model_does_not_offer_is_neither_shown_nor_sent() {
 
     assert_eq!(default_effort(core), Some(Effort::Max));
     assert_eq!(block(core, ai::ai_ready(core)).expect("ready").effort, "Medium");
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     let bodies = served.join().expect("served");
     assert_eq!(sent(&bodies[0]), None);
 }
@@ -138,8 +138,8 @@ fn a_new_chat_sends_the_default_level_on_every_turn() {
     let (port, served) = recorded(2, Duration::ZERO, |_, _| streamed("bonjour"));
     let (_temp, core) = quiet_core(google_at(port, "gemini-3.8-flash", Some("high")));
 
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
-    assert_eq!(block(core, ai::ai_follow_up(core, "again".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_follow_up(core, ai::ai_turn_token(), open_chat(core), "again".into(), None)), Ok("bonjour".to_string()));
     let bodies = served.join().expect("served");
     assert_eq!(bodies.len(), 2);
     assert_eq!(sent(&bodies[0]).as_deref(), Some("high"));
@@ -160,7 +160,7 @@ fn a_refused_level_is_retried_without_it_and_learned() {
     let (_temp, core) = quiet_core(google_at(port, "gemini-3.8-flash", Some("high")));
     let (_heard, said) = notes(core);
 
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     let id = open_id(core);
     let transcript = core.chat.transcript();
     assert_eq!(transcript.iter().filter(|turn| turn.role == "assistant").count(), 1);
@@ -177,7 +177,7 @@ fn a_refused_level_is_retried_without_it_and_learned() {
     let band = block(core, ai::ai_choices(core, Some(id))).effort.expect("a band");
     assert_eq!(band.levels.iter().map(|level| level.effort).collect::<Vec<_>>(), [Effort::Low, Effort::Medium]);
 
-    assert_eq!(block(core, ai::ai_follow_up(core, "again".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_follow_up(core, ai::ai_turn_token(), open_chat(core), "again".into(), None)), Ok("bonjour".to_string()));
     let bodies = served.join().expect("served");
     assert_eq!(bodies.len(), 3);
     assert_eq!(sent(&bodies[0]).as_deref(), Some("high"));
@@ -193,7 +193,7 @@ fn a_bad_key_refused_twice_is_still_learned() {
     let (port, served) = recorded(2, Duration::ZERO, |_, _| refused(400, BAD_KEY));
     let (_temp, core) = quiet_core(google_at(port, "gemini-3.8-flash", Some("high")));
 
-    let failed = block(core, ai::ai_ask(core, "hello".into(), None)).expect_err("refused");
+    let failed = block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)).expect_err("refused");
     assert_eq!(failed, "API key not valid. Please pass a valid API key. (400)");
     let bodies = served.join().expect("served");
     assert_eq!(bodies.len(), 2);
@@ -222,7 +222,7 @@ fn a_retry_rate_limited_reports_its_own_refusal() {
     });
     let (_temp, core) = quiet_core(google_at(port, "gemini-3.8-flash", Some("high")));
 
-    let failed = block(core, ai::ai_ask(core, "hello".into(), None)).expect_err("refused");
+    let failed = block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)).expect_err("refused");
     assert_eq!(failed, "That provider is rate limiting the request. Try again shortly.");
     served.join().expect("served");
     let facts = core.keys.get("google").expect("facts");
@@ -273,13 +273,13 @@ fn a_choice_lands_where_the_picker_says() {
     block(core, ai::ai_set_effort(core, None, Some(Effort::High))).expect("no chat");
     assert_eq!(default_effort(core), Some(Effort::High));
 
-    block(core, ai::ai_ask(core, "hello".into(), None)).expect_err("no answer");
+    block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)).expect_err("no answer");
     let unanswered = open_id(core);
     block(core, ai::ai_set_effort(core, Some(unanswered.clone()), Some(Effort::Low))).expect("no answers");
     assert_eq!(default_effort(core), Some(Effort::Low));
     assert_eq!(core.chat.answerer_of(&unanswered).expect("an answerer").effort, Some(Effort::Low));
 
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     let answered = open_id(core);
     let summaries = block(core, ai::ai_set_effort(core, Some(answered.clone()), Some(Effort::Medium))).expect("answered");
     assert_eq!(core.chat.answerer_of(&answered).expect("an answerer").effort, Some(Effort::Medium));
@@ -294,7 +294,7 @@ fn a_choice_lands_where_the_picker_says() {
 fn a_level_is_carried_only_to_a_model_that_offers_it() {
     let (port, served) = recorded(1, Duration::ZERO, |_, _| streamed("bonjour"));
     let (_temp, core) = quiet_core(google_at(port, "gemini-3.8-flash", Some("medium")));
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     served.join().expect("served");
     let id = open_id(core);
     let effort_of = |id: &str| core.chat.answerer_of(id).expect("an answerer").effort;
@@ -321,7 +321,7 @@ fn an_unknown_stored_level_reads_as_none() {
     assert_eq!(read, [("google", "gemini-3.8-flash", None)], "the rest of the preferences load");
 
     block(core, ai::ai_set_effort(core, None, Some(Effort::High))).expect("chosen");
-    assert_eq!(block(core, ai::ai_ask(core, "hello".into(), None)), Ok("bonjour".to_string()));
+    assert_eq!(block(core, ai::ai_ask(core, ai::ai_turn_token(), "hello".into(), None)), Ok("bonjour".to_string()));
     served.join().expect("served");
     let id = open_id(core);
     let file = temp.path().join("conversations.json");
