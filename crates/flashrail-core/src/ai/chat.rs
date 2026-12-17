@@ -480,17 +480,18 @@ fn trim(messages: &mut Vec<Message>) {
     }
 
     // Then the attachment bodies, newest first until the budget is spent.
+    let asking = messages.last().filter(|message| message.role == "user").map(|_| messages.len() - 1);
     let mut spent = 0usize;
 
-    for message in messages.iter_mut().rev() {
+    for (at, message) in messages.iter_mut().enumerate().rev() {
         for attached in message.attachments.iter_mut() {
             if attached.body.is_empty() {
                 continue;
             }
 
-            spent += attached.body.len();
+            spent += if attached.is_image() { attached.bytes } else { attached.body.len() };
 
-            if spent > KEEP_ATTACHED_BYTES {
+            if spent > KEEP_ATTACHED_BYTES && Some(at) != asking {
                 // The name and the size stay, so the chip that names it still
                 // reads correctly. The body is what was large.
                 attached.body.clear();
@@ -2914,6 +2915,49 @@ mod tests {
             assert!(gone.body.is_empty());
             assert_eq!(gone.name, "screenshot.png");
             assert_eq!(gone.bytes, big, "the chip would show the wrong size");
+        }
+
+        /// A picture is counted as the file it was, so one at the size a picture
+        /// may be attached at stays with its question for the follow-up, though
+        /// its data URI is a third larger.
+        #[test]
+        fn a_picture_at_the_attach_limit_stays_with_its_question() {
+            let mut asked = said("user", "what is this");
+            asked.attachments.push(Attached {
+                name: "screenshot.png".to_string(),
+                kind: "image".to_string(),
+                body: "x".repeat(KEEP_ATTACHED_BYTES / 3 * 4 + 24),
+                bytes: KEEP_ATTACHED_BYTES,
+            });
+            let mut messages = vec![with_picture(1024), asked.clone(), said("assistant", "a screenshot")];
+
+            trim(&mut messages);
+
+            assert_eq!(messages[1], asked, "the picture asked about was dropped");
+            assert!(messages[0].attachments[0].body.is_empty(), "an older picture outlived the budget");
+        }
+
+        /// The question being asked keeps everything it was handed, past the
+        /// budget, until it is answered; then the budget applies to it too.
+        #[test]
+        fn the_question_being_asked_keeps_every_picture_until_it_is_answered() {
+            let mut asked = said("user", "compare these");
+            for name in ["left.png", "right.png"] {
+                let bytes = KEEP_ATTACHED_BYTES / 2 + KEEP_ATTACHED_BYTES / 4;
+                asked.attachments.push(Attached { name: name.to_string(), kind: "image".to_string(), body: "x".repeat(bytes), bytes });
+            }
+            let mut messages = vec![with_picture(1024), asked.clone()];
+
+            trim(&mut messages);
+
+            assert_eq!(messages[1], asked, "a picture of the question being asked was dropped");
+            assert!(messages[0].attachments[0].body.is_empty(), "an older picture outlived the budget");
+
+            messages.push(said("assistant", "the left one"));
+            trim(&mut messages);
+
+            assert!(!messages[1].attachments[0].body.is_empty());
+            assert!(messages[1].attachments[1].body.is_empty(), "an answered question kept more than the budget");
         }
 
         /// A short conversation is left exactly as it is.
