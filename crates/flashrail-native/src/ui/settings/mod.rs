@@ -255,6 +255,7 @@ pub fn open_settings_window(
         cx,
     );
 
+    flashrail_core::summon::apply_window_icon(hwnd);
     let backdrop_shown =
         flashrail_core::summon::apply_backdrop(hwnd, look.backdrop, look.tint_alpha, look.theme);
     if !backdrop_shown {

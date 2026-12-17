@@ -197,3 +197,39 @@ fn the_rail_puts_pinned_conversations_first_in_a_pinned_group(cx: &mut TestAppCo
     vcx.run_until_parked();
     view.read_with(vcx, |v, _| assert_eq!(v.sidebar_selected_id(), Some("today")));
 }
+
+/// With the rail open, a long conversation title starts inside the main pane to the right
+/// of the rail hairline and never crosses over the vertical divider.
+#[gpui::test]
+fn the_title_never_crosses_the_rail_hairline(cx: &mut TestAppContext) {
+    let (_view, vcx, _) = open(
+        cx,
+        vec![said(
+            "a",
+            "how much space do i have on my ssd right now across every drive",
+            60,
+            true,
+        )],
+    );
+    let rail = vcx
+        .debug_bounds("ask-sidebar")
+        .expect("rail is open by default");
+    let title = vcx
+        .debug_bounds("ask-title")
+        .expect("title sits in the main pane header");
+    let who = vcx
+        .debug_bounds("ask-who")
+        .expect("who capsule sits on the right");
+    assert!(
+        title.left() >= rail.right(),
+        "title left ({:?}) must stay right of the rail hairline ({:?})",
+        title.left(),
+        rail.right()
+    );
+    assert!(
+        title.right() <= who.left(),
+        "title right ({:?}) must truncate before the who capsule ({:?})",
+        title.right(),
+        who.left()
+    );
+}

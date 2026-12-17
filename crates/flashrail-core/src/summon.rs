@@ -66,6 +66,71 @@ pub fn apply_backdrop(
     apply_material(hwnd, theme.material(backdrop), tint_alpha, theme)
 }
 
+/// Applies the executable's FlashRail icon (`ICON_RESOURCE` = 32512) to a top-level
+/// window for both `ICON_BIG` (Alt-Tab) and `ICON_SMALL` (taskbar hover preview and
+/// titlebar). GPUI's window class looks up resource ID 1, which is absent because
+/// FlashRail embeds its icon at 32512, leaving `WNDCLASSW.hIcon` null without this.
+pub fn apply_window_icon(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::{
+            Foundation::{LPARAM, WPARAM},
+            System::LibraryLoader::GetModuleHandleW,
+            UI::{
+                HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi},
+                WindowsAndMessaging::{
+                    LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
+                    SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_SETICON,
+                },
+            },
+        };
+        if hwnd == 0 {
+            return;
+        }
+        let target = HWND(hwnd as *mut std::ffi::c_void);
+        // SAFETY: `GetModuleHandleW(None)` returns this process's HMODULE,
+        // `LoadImageW(..., LR_SHARED)` returns OS-owned shared icon handles, and
+        // `SendMessageW(WM_SETICON)` sets the icon on `target`.
+        unsafe {
+            let Ok(module) = GetModuleHandleW(None) else {
+                return;
+            };
+            let dpi = match GetDpiForWindow(target) {
+                0 => GetDpiForSystem(),
+                d => d,
+            };
+            let id = PCWSTR(crate::real_platform::ICON_RESOURCE as usize as *const u16);
+            for (kind, cx_metric, cy_metric) in [
+                (ICON_BIG, SM_CXICON, SM_CYICON),
+                (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+            ] {
+                let cx = GetSystemMetricsForDpi(cx_metric, dpi).max(16);
+                let cy = GetSystemMetricsForDpi(cy_metric, dpi).max(16);
+                if let Ok(handle) = LoadImageW(
+                    Some(module.into()),
+                    id,
+                    IMAGE_ICON,
+                    cx,
+                    cy,
+                    LR_SHARED,
+                ) {
+                    let _ = SendMessageW(
+                        target,
+                        WM_SETICON,
+                        Some(WPARAM(kind as usize)),
+                        Some(LPARAM(handle.0 as isize)),
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
 /// The launcher's window: Windows rounds nothing, draws no frame line and lays no material, and
 /// the page paints its own glass, rim and corner (the view's `WINDOW_RADIUS`), which DWM's fixed
 /// corner cannot match. Marked dark or light for the compositor like every window. Answers

@@ -532,6 +532,7 @@ pub fn open_ask_window(
         cx,
     );
 
+    flashrail_core::summon::apply_window_icon(hwnd);
     let backdrop_shown =
         flashrail_core::summon::apply_backdrop(hwnd, look.backdrop, look.tint_alpha, look.theme);
     if !backdrop_shown {
@@ -3405,6 +3406,144 @@ impl AskView {
 
         let toggle_hovered = self.is_hovered("ask-sidebar-btn");
 
+        let toggle_btn = div()
+            .id("ask-sidebar-btn")
+            .debug_selector(|| "ask-sidebar-btn".to_string())
+            .size(px(28.0))
+            .flex_none()
+            .rounded(px(RAIL_RADIUS))
+            .when(toggle_hovered, |button| button.bg(theme::fill_2(t.light)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                guard("ask sidebar btn hover", || {
+                    view.set_hovered(SharedString::from("ask-sidebar-btn"), *over, cx)
+                })
+            }))
+            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                guard("ask toggle sidebar", || {
+                    view.toggle_sidebar(window, cx);
+                })
+            }))
+            .child(sidebar_glyph(if toggle_hovered {
+                t.text_primary
+            } else {
+                t.text_secondary
+            }));
+
+        let brand_mark = div()
+            .size(px(BAR_MARK))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(crate::ui::launcher::mark_vector(t.text_secondary, BAR_MARK));
+
+        let bar_left: AnyElement = if self.sidebar_open {
+            // Keep the brand slot inside the rail (`SIDEBAR_WIDTH`) and start the
+            // open conversation's title in the main pane right of the rail hairline
+            // so long titles never cross the vertical divider.
+            let conversation_title = if self.shown_chat.is_some() {
+                self.chat_title().to_string()
+            } else {
+                String::new()
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .w(px(SIDEBAR_WIDTH))
+                        .flex_none()
+                        .h_full()
+                        .pl(px(8.0))
+                        .pr(px(12.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(toggle_btn)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .window_control_area(WindowControlArea::Drag)
+                                .child(brand_mark)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(META_TEXT))
+                                        .text_color(t.text_secondary)
+                                        .child("AI Chat"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pl(px(16.0))
+                        .pr(px(8.0))
+                        .flex()
+                        .items_center()
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(
+                            div()
+                                .id("ask-title")
+                                .debug_selector(|| "ask-title".to_string())
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(META_TEXT))
+                                .text_color(t.text_secondary)
+                                .child(conversation_title),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .pl(px(8.0))
+                .pr(px(8.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(toggle_btn)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(brand_mark)
+                        .child(
+                            div()
+                                .id("ask-title")
+                                .debug_selector(|| "ask-title".to_string())
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(META_TEXT))
+                                .text_color(t.text_secondary)
+                                .child(self.chat_title().to_string()),
+                        ),
+                )
+                .into_any_element()
+        };
+
         div()
             .id("ask-bar")
             .debug_selector(|| "ask-bar".to_string())
@@ -3415,76 +3554,7 @@ impl AskView {
             .h(px(CHAT_BAR))
             .flex()
             .items_center()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .pl(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("ask-sidebar-btn")
-                            .debug_selector(|| "ask-sidebar-btn".to_string())
-                            .size(px(28.0))
-                            .flex_none()
-                            .rounded(px(RAIL_RADIUS))
-                            .when(toggle_hovered, |button| button.bg(theme::fill_2(t.light)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                                guard("ask sidebar btn hover", || {
-                                    view.set_hovered(SharedString::from("ask-sidebar-btn"), *over, cx)
-                                })
-                            }))
-                            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                                guard("ask toggle sidebar", || {
-                                    view.toggle_sidebar(window, cx);
-                                })
-                            }))
-                            .child(sidebar_glyph(if toggle_hovered {
-                                t.text_primary
-                            } else {
-                                t.text_secondary
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .window_control_area(WindowControlArea::Drag)
-                            .child(
-                                div()
-                                    .size(px(BAR_MARK))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(crate::ui::launcher::mark_vector(
-                                        t.text_secondary,
-                                        BAR_MARK,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("ask-title")
-                                    .debug_selector(|| "ask-title".to_string())
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(META_TEXT))
-                                    .text_color(t.text_secondary)
-                                    .child(self.chat_title().to_string()),
-                            ),
-                    ),
-            )
+            .child(bar_left)
             .children(who)
             .child(
                 div()
