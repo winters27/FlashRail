@@ -6138,6 +6138,7 @@ impl AskView {
                         .id("ask-error-banner")
                         .debug_selector(|| "ask-error-banner".to_string())
                         .w_full()
+                        .overflow_hidden()
                         .p(px(12.0))
                         .rounded(px(SECTION_RADIUS))
                         .bg(t.danger_fill)
@@ -6150,6 +6151,7 @@ impl AskView {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .text_size(px(12.5))
                                 .text_color(t.danger_text)
                                 .child(err),

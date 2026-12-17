@@ -3236,6 +3236,7 @@
         "ai::openai::tests::asking_for_a_tool::a_call_beside_an_empty_content_is_still_read",
         "ai::openai::tests::asking_for_a_tool::a_missing_index_is_the_first_one",
         "ai::openai::tests::asking_for_a_tool::a_slot_that_never_got_a_name_is_dropped",
+        "ai::openai::tests::asking_for_a_tool::a_tool_call_keeps_its_thought_signature_on_the_way_back",
         "ai::openai::tests::asking_for_a_tool::one_call_is_assembled_from_its_fragments",
         "ai::openai::tests::asking_for_a_tool::ordinary_text_is_still_text",
         "ai::openai::tests::asking_for_a_tool::two_calls_do_not_run_into_each_other",

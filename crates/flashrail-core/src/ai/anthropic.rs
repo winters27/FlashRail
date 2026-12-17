@@ -458,6 +458,7 @@ impl Reply {
                     name: block.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
                     arguments: block.get("input").cloned().unwrap_or_else(|| json!({})).to_string(),
                 },
+                extra_content: None,
             })
             .filter(|call| !call.function.name.is_empty())
             .collect();
@@ -892,6 +893,7 @@ mod tests {
             id: "toolu_1".into(),
             kind: "function".into(),
             function: Called { name: "search_flashrail".into(), arguments: r#"{"query":"notes"}"#.into() },
+            extra_content: None,
         };
         let late = sent(&[
             Message::user("find my notes"),
@@ -921,11 +923,13 @@ mod tests {
                 id: "toolu_a".into(),
                 kind: "function".into(),
                 function: Called { name: "search_flashrail".into(), arguments: r#"{"query":"notes"}"#.into() },
+                extra_content: None,
             },
             ToolCall {
                 id: "toolu_b".into(),
                 kind: "function".into(),
                 function: Called { name: "search_flashrail".into(), arguments: r#"{"query":""}"#.into() },
+                extra_content: None,
             },
         ];
         let shaped = sent(&[
@@ -952,6 +956,7 @@ mod tests {
                     id: "toolu_c".into(),
                     kind: "function".into(),
                     function: Called { name: "list_windows".into(), arguments: "not json".into() },
+                    extra_content: None,
                 }],
             ),
             Message::answered("toolu_c", "[]"),

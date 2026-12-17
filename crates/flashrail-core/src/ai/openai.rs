@@ -21,6 +21,11 @@ pub struct ToolCall {
     #[serde(rename = "type")]
     pub kind: String,
     pub function: Called,
+    /// Provider-specific metadata attached to the call (such as Google's
+    /// `extra_content.google.thought_signature` on Gemini 3+ tool calls) that
+    /// must be echoed back verbatim in the next request of the same turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_content: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +291,7 @@ pub struct CallPiece {
     pub id: Option<String>,
     pub name: Option<String>,
     pub arguments: String,
+    pub extra_content: Option<serde_json::Value>,
 }
 
 /// What one line of the response said.
@@ -381,30 +387,43 @@ fn sums_the_cost(base_url: &str) -> bool {
 /// `data` are ignored, which is what the format says to do and also what keeps
 /// a future field from breaking the answer arriving.
 pub fn parse_line(line: &str) -> Event {
+    parse_events(line).into_iter().next().unwrap_or(Event::Ignored)
+}
+
+/// Every event carried by one SSE line: one line can carry multiple parallel
+/// entries in `delta.tool_calls` (e.g. Gemini emitting several calls at once).
+fn parse_events(line: &str) -> Vec<Event> {
     let line = line.trim();
 
     let Some(payload) = line.strip_prefix("data:") else {
-        return Event::Ignored;
+        return vec![Event::Ignored];
     };
 
     let payload = payload.trim();
 
     if payload == "[DONE]" {
-        return Event::Done;
+        return vec![Event::Done];
     }
 
     let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
-        return Event::Ignored;
+        return vec![Event::Ignored];
     };
 
-    // A call being asked for, which is read before the text: the same delta
-    // can carry an empty content alongside a piece of a call, and reading
-    // content first would drop it.
-    if let Some(piece) = value
-        .pointer("/choices/0/delta/tool_calls/0")
-        .and_then(read_piece)
+    // Calls being asked for, read before the text: the same delta can carry
+    // an empty content alongside one or more call pieces, and reading content
+    // first would drop them.
+    if let Some(list) = value
+        .pointer("/choices/0/delta/tool_calls")
+        .and_then(serde_json::Value::as_array)
     {
-        return Event::Calling(piece);
+        let pieces: Vec<Event> = list
+            .iter()
+            .filter_map(read_piece)
+            .map(Event::Calling)
+            .collect();
+        if !pieces.is_empty() {
+            return pieces;
+        }
     }
 
     // The delta of the first choice, which is the only one asked for.
@@ -413,7 +432,7 @@ pub fn parse_line(line: &str) -> Event {
         .and_then(|c| c.as_str())
         .filter(|text| !text.is_empty())
     {
-        return Event::Text(text.to_string());
+        return vec![Event::Text(text.to_string())];
     }
 
     // Thinking, under either of the two names it goes by. `reasoning_content`
@@ -426,7 +445,7 @@ pub fn parse_line(line: &str) -> Event {
             .and_then(|t| t.as_str())
             .filter(|thought| !thought.is_empty())
         {
-            return Event::Thinking(thought.to_string());
+            return vec![Event::Thinking(thought.to_string())];
         }
     }
 
@@ -436,7 +455,7 @@ pub fn parse_line(line: &str) -> Event {
             .pointer("/usage/cost")
             .and_then(serde_json::Value::as_f64)
             .filter(|cost| cost.is_finite() && *cost >= 0.0);
-        return Event::Usage { usage, cost };
+        return vec![Event::Usage { usage, cost }];
     }
 
     // A chunk with nothing else to say still names the model. Read last, so a
@@ -446,10 +465,10 @@ pub fn parse_line(line: &str) -> Event {
         .and_then(|m| m.as_str())
         .filter(|model| !model.is_empty())
     {
-        return Event::Model(model.to_string());
+        return vec![Event::Model(model.to_string())];
     }
 
-    Event::Ignored
+    vec![Event::Ignored]
 }
 
 /// The token counts out of a `usage` object.
@@ -506,6 +525,7 @@ fn read_piece(value: &serde_json::Value) -> Option<CallPiece> {
             .and_then(|args| args.as_str())
             .unwrap_or_default()
             .to_string(),
+        extra_content: value.get("extra_content").cloned(),
     })
 }
 
@@ -530,6 +550,7 @@ impl Calls {
                     name: String::new(),
                     arguments: String::new(),
                 },
+                extra_content: None,
             });
         }
 
@@ -542,6 +563,9 @@ impl Calls {
             call.function.name = name;
         }
         call.function.arguments.push_str(&piece.arguments);
+        if call.extra_content.is_none() {
+            call.extra_content = piece.extra_content;
+        }
     }
 
     /// What was asked for, dropping anything that never got a name.
@@ -776,45 +800,46 @@ async fn exchange(
         while let Some(at) = pending.find('\n') {
             let line: String = pending.drain(..=at).collect();
 
-            let event = parse_line(&line);
-            let kind = match &event {
-                Event::Text(_) => Some(First::Text),
-                Event::Thinking(_) => Some(First::Thinking),
-                Event::Calling(_) => Some(First::Call),
-                _ => None,
-            };
-            if let Some(kind) = kind.filter(|_| first.is_none()) {
-                said.first = kind;
-                said.first_after_ms = Some(sent.elapsed().as_millis() as u64);
-                on_heard(Heard::Began(kind));
-            }
+            for event in parse_events(&line) {
+                let kind = match &event {
+                    Event::Text(_) => Some(First::Text),
+                    Event::Thinking(_) => Some(First::Thinking),
+                    Event::Calling(_) => Some(First::Call),
+                    _ => None,
+                };
+                if let Some(kind) = kind.filter(|_| first.is_none()) {
+                    said.first = kind;
+                    said.first_after_ms = Some(sent.elapsed().as_millis() as u64);
+                    on_heard(Heard::Began(kind));
+                }
 
-            match event {
-                Event::Text(text) => {
-                    first.get_or_insert_with(std::time::Instant::now);
-                    said.text.push_str(&text);
-                    on_heard(Heard::Piece(Piece::Text(text)));
+                match event {
+                    Event::Text(text) => {
+                        first.get_or_insert_with(std::time::Instant::now);
+                        said.text.push_str(&text);
+                        on_heard(Heard::Piece(Piece::Text(text)));
+                    }
+                    Event::Thinking(thought) => {
+                        first.get_or_insert_with(std::time::Instant::now);
+                        said.thinking.push_str(&thought);
+                        on_heard(Heard::Piece(Piece::Thinking(thought)));
+                    }
+                    Event::Calling(piece) => {
+                        first.get_or_insert_with(std::time::Instant::now);
+                        calls.take(piece);
+                    }
+                    Event::Usage { usage, cost } => {
+                        said.usage = Some(usage);
+                        said.cost = cost;
+                    }
+                    Event::Model(model) => said.model = model,
+                    Event::Done => {
+                        said.calls = calls.finish();
+                        said.generating_ms = since(first);
+                        return Ok(said);
+                    }
+                    Event::Ignored => {}
                 }
-                Event::Thinking(thought) => {
-                    first.get_or_insert_with(std::time::Instant::now);
-                    said.thinking.push_str(&thought);
-                    on_heard(Heard::Piece(Piece::Thinking(thought)));
-                }
-                Event::Calling(piece) => {
-                    first.get_or_insert_with(std::time::Instant::now);
-                    calls.take(piece);
-                }
-                Event::Usage { usage, cost } => {
-                    said.usage = Some(usage);
-                    said.cost = cost;
-                }
-                Event::Model(model) => said.model = model,
-                Event::Done => {
-                    said.calls = calls.finish();
-                    said.generating_ms = since(first);
-                    return Ok(said);
-                }
-                Event::Ignored => {}
             }
         }
     }
@@ -1008,11 +1033,12 @@ fn complaint(status: u16, body: &str) -> String {
 /// a message nobody anticipated.
 fn said_by(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    let root = value.as_array().and_then(|arr| arr.first()).unwrap_or(&value);
 
-    let said = value
+    let said = root
         .pointer("/error/message")
-        .or_else(|| value.pointer("/error"))
-        .or_else(|| value.pointer("/message"))
+        .or_else(|| root.pointer("/error"))
+        .or_else(|| root.pointer("/message"))
         .and_then(|found| found.as_str())?
         .trim();
 
@@ -1475,6 +1501,7 @@ mod tests {
                     name: "system_state".into(),
                     arguments: "{}".into(),
                 },
+                extra_content: None,
             };
 
             let sent = wire(&Message::calling("Let me look.", vec![call]));
@@ -1594,6 +1621,7 @@ mod tests {
                 id: None,
                 name: None,
                 arguments: "{}".into(),
+                extra_content: None,
             });
             assert!(calls.is_empty());
             assert!(calls.finish().is_empty());
@@ -1611,6 +1639,23 @@ mod tests {
         fn ordinary_text_is_still_text() {
             let line = r#"data: {"choices":[{"delta":{"content":"Hello"}}]}"#;
             assert_eq!(parse_line(line), Event::Text("Hello".into()));
+        }
+
+        #[test]
+        fn a_tool_call_keeps_its_thought_signature_on_the_way_back() {
+            let calls = pieces(&[
+                r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_g","type":"function","function":{"name":"system_state","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig_abc123"}}}]}}]}"#,
+            ]);
+            assert_eq!(calls.len(), 1);
+            let sent = wire(&Message::calling("", calls));
+            assert_eq!(
+                sent["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+                "sig_abc123"
+            );
+            assert_eq!(
+                complaint(400, r#"[{"error":{"code":400,"message":"bad input"}}]"#),
+                "bad input (400)"
+            );
         }
     }
 
@@ -1630,6 +1675,7 @@ mod tests {
                     name: "system_state".into(),
                     arguments: "{}".into(),
                 },
+                extra_content: None,
             };
 
             let sent = serde_json::to_value(Message::calling("Let me look.", vec![call])).unwrap();
