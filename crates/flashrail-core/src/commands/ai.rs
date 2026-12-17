@@ -252,6 +252,7 @@ pub fn ai_usage(core: &'static Core) -> Vec<crate::ai::ledger::Usage> {
 pub fn ai_usage_reset(core: &'static Core, provider: String) -> Vec<crate::ai::ledger::Usage> {
     core.ledger.forget(&provider);
     core.ledger.save(core);
+    core.catalogs.publish(core);
     core.ledger.report(crate::dates::today())
 }
 

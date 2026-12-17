@@ -1489,6 +1489,22 @@ fn replace_instead_arms_in_place(cx: &mut TestAppContext) {
     vcx.executor().advance_clock(Duration::from_secs(7));
     vcx.run_until_parked();
     assert_eq!(banner_words(&view, vcx), None);
+
+    *fake.replace_answer.lock().unwrap() = Err(words::cant_replace_answered());
+    paste_and_add(&view, vcx);
+    click(vcx, "ask-banner-btn-2");
+    click(vcx, "ask-banner-btn-2");
+    assert_eq!(banner_words(&view, vcx), Some(words::cant_replace_answered()));
+    assert_eq!(banner_labels(&view, vcx), ["Done".to_string()]);
+    vcx.executor().advance_clock(Duration::from_secs(7));
+    vcx.run_until_parked();
+    assert_eq!(
+        banner_words(&view, vcx),
+        Some(words::cant_replace_answered()),
+        "a refused Replace stays up until Done"
+    );
+    click(vcx, "ask-banner-btn-0");
+    assert_eq!(banner_words(&view, vcx), None);
 }
 
 fn key_group(provider_id: &str, name: &str, label: &str, tail: &str, key: &str) -> ChoiceGroup {
@@ -1578,6 +1594,13 @@ fn a_kept_banner_follows_its_key(cx: &mut TestAppContext) {
         banner_words(&view, vcx),
         Some(words::beside(Service::Google, "your key ending x7Qa")),
         "the banner went while its key is still there"
+    );
+    assert_eq!(banner_labels(&view, vcx).len(), 3);
+    keys_now(&view, vcx, &["google-2"]);
+    assert_eq!(
+        banner_labels(&view, vcx),
+        [words::key_button(&use_for_new_chats()), "Done".to_string()],
+        "Replace instead leaves when the old key it names is removed"
     );
     keys_now(&view, vcx, &["google"]);
     assert_eq!(banner_words(&view, vcx), None, "the banner stayed after its key was removed");

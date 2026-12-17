@@ -33,6 +33,10 @@ const BUTTON_RADIUS: f32 = 6.0;
 const BUTTON_PAD: f32 = 10.0;
 const TIP_GAP: f32 = 6.0;
 const TIP_LINE_GAP: f32 = 6.0;
+const GLYPH_TOP: f32 = 3.0;
+const DANGER_FILL: f32 = 0.14;
+const DANGER_HOVER: f32 = 0.22;
+const DANGER_BORDER: f32 = 0.45;
 const CHECKING_LONG: Duration = Duration::from_secs(4);
 const VERDICT_HOLDS: Duration = Duration::from_secs(6);
 const REPLACE_ARMED: Duration = Duration::from_secs(4);
@@ -79,6 +83,7 @@ pub(super) enum Check {
     Checking { long: bool },
     Done(KeyCheck),
     DoneMany(Vec<KeyCheck>),
+    Failed(String),
 }
 
 /// A message held back because it holds a key, whether that is all it holds, and its check;
@@ -303,6 +308,15 @@ impl Pasted {
                     glyph: Some(if any { KEY_GLYPH } else { WARNING_GLYPH }),
                 }
             }
+            Check::Failed(words) => Banner {
+                words: words.clone(),
+                buttons: vec![BannerButton {
+                    label: DONE.to_string(),
+                    press: Press::Done,
+                    enabled: true,
+                }],
+                glyph: Some(WARNING_GLYPH),
+            },
         }
     }
 }
@@ -367,21 +381,50 @@ impl AskView {
         });
     }
 
-    /// Lets go of a kept banner: on resume, on a new chat, and when its key is no longer among
-    /// `providers`.
+    /// Lets go of a kept banner: on resume, on a new chat, on closing the open chat, and when its
+    /// key (or a Replace target it names) leaves `providers`.
     pub(super) fn drop_kept_banner(&mut self, providers: Option<&[Provider]>) {
-        let gone = self.pasted.as_ref().is_some_and(|pasted| {
-            pasted.kept
-                && providers.is_none_or(|providers| match &pasted.check {
-                    Check::Done(check) => check.provider_id.as_ref().is_some_and(|id| {
-                        !providers.iter().any(|provider| &provider.id == id)
-                    }),
-                    _ => false,
-                })
-        });
-        if gone {
+        let Some(pasted) = self.pasted.as_mut().filter(|pasted| pasted.kept) else {
+            return;
+        };
+        let Some(providers) = providers else {
+            self.pasted = None;
+            return;
+        };
+        let drop = match &mut pasted.check {
+            Check::Done(check) => {
+                let own_gone = check
+                    .provider_id
+                    .as_ref()
+                    .is_some_and(|id| !providers.iter().any(|provider| &provider.id == id));
+                if own_gone {
+                    true
+                } else {
+                    check.buttons.retain(|button| match button {
+                        KeyButton::ReplaceInstead { old_id, .. } => {
+                            providers.iter().any(|provider| &provider.id == old_id)
+                        }
+                        _ => true,
+                    });
+                    !keeps_banner(check)
+                }
+            }
+            _ => false,
+        };
+        if drop {
             self.pasted = None;
         }
+    }
+
+    /// The provider id a kept pasted banner is offering to act on, if any.
+    pub(super) fn kept_banner_provider(&self) -> Option<&str> {
+        self.pasted
+            .as_ref()
+            .filter(|pasted| pasted.kept)
+            .and_then(|pasted| match &pasted.check {
+                Check::Done(check) => check.provider_id.as_deref(),
+                _ => None,
+            })
     }
 
     /// Lets go of an armed Replace, as Escape does; whether one was waiting.
@@ -439,20 +482,35 @@ impl AskView {
         self.hold_verdict(round, cx);
     }
 
+    fn settle_pasted_error(&mut self, words: String) {
+        let Some(pasted) = self.pasted.as_mut() else {
+            return;
+        };
+        pasted.check = Check::Failed(words);
+        pasted.kept = false;
+        pasted.armed = false;
+    }
+
     fn settle_pasted_after(
         &mut self,
         answer: super::brain::Answer<Result<String, String>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(round) = self.pasted.as_ref().map(|pasted| pasted.round) else {
+        let Some(pasted) = self.pasted.as_mut() else {
             return;
         };
+        pasted.kept = false;
+        pasted.armed = false;
+        let round = pasted.round;
         cx.spawn(async move |view, cx| {
             polled("ask pasted key answer", async move {
                 let answered = answer.await;
                 let _ = view.update(cx, |view, cx| {
                     if view.pasted.as_ref().is_some_and(|pasted| pasted.round == round) {
-                        view.settle_pasted(answered.unwrap_or_else(|why| why), cx);
+                        match answered {
+                            Ok(words) => view.settle_pasted(words, cx),
+                            Err(why) => view.settle_pasted_error(why),
+                        }
                     }
                     view.refresh_ready(cx);
                     view.refresh_conversations(cx);
@@ -506,8 +564,45 @@ impl AskView {
         let mut select = None;
         match button.press {
             Press::Fix(FixAction::Switch { provider, model }) if kept => {
-                self.fix_to(provider, model, cx);
-                self.settle_pasted(words::this_chat_uses_this_key(), cx);
+                if let (Some(conversation), Some(pasted)) =
+                    (self.conversation_id(), self.pasted.as_mut())
+                {
+                    pasted.kept = false;
+                    pasted.armed = false;
+                    let round = pasted.round;
+                    let answer = self.brain.ai_fix(conversation, provider, model);
+                    cx.spawn(async move |view, cx| {
+                        polled("ask pasted key continue", async move {
+                            let answered = answer.await;
+                            let _ = view.update(cx, |view, cx| {
+                                let same = view
+                                    .pasted
+                                    .as_ref()
+                                    .is_some_and(|pasted| pasted.round == round);
+                                match answered {
+                                    Ok(list) => {
+                                        view.take_conversations(list);
+                                        if same {
+                                            view.settle_pasted(
+                                                words::this_chat_uses_this_key(),
+                                                cx,
+                                            );
+                                        }
+                                        view.refresh_ready(cx);
+                                    }
+                                    Err(why) => {
+                                        if same {
+                                            view.settle_pasted_error(why);
+                                        }
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .await
+                    })
+                    .detach();
+                }
             }
             Press::Fix(FixAction::SetDefault { provider, model }) if kept => {
                 let answer = self.brain.ai_set_default(provider, model);
@@ -893,6 +988,11 @@ impl AskView {
             let enabled = button.enabled;
             let key = SharedString::from(format!("ask-banner-btn-{at}"));
             let hovered = enabled && self.is_hovered(&key);
+            let armed = rest_label(button).is_some();
+            let quiet = matches!(
+                button.press,
+                Press::Done | Press::Key(KeyButton::ReplaceInstead { .. })
+            );
             let mut element = div()
                 .id(("ask-banner-btn", at))
                 .debug_selector(move || format!("ask-banner-btn-{at}"))
@@ -902,7 +1002,11 @@ impl AskView {
                 .px(px(BUTTON_PAD))
                 .flex_none()
                 .rounded(px(BUTTON_RADIUS))
-                .bg(if hovered {
+                .bg(if armed {
+                    colours
+                        .danger
+                        .opacity(if hovered { DANGER_HOVER } else { DANGER_FILL })
+                } else if hovered {
                     theme::fill_3(t.light)
                 } else {
                     theme::fill_2(t.light)
@@ -914,10 +1018,20 @@ impl AskView {
                 .items_center()
                 .text_size(px(LABEL_TEXT))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if enabled { t.text_primary } else { t.text_muted })
+                .text_color(if !enabled {
+                    t.text_muted
+                } else if armed {
+                    colours.danger_text
+                } else if quiet {
+                    t.text_secondary
+                } else {
+                    t.text_primary
+                })
                 .border_1()
                 .border_color(if focused {
                     colours.card.focus
+                } else if armed {
+                    colours.danger.opacity(DANGER_BORDER)
                 } else {
                     gpui_kit::transparent_black()
                 });
@@ -961,7 +1075,7 @@ impl AskView {
             .flex()
             .items_start()
             .gap(px(GAP))
-            .children(glyph)
+            .children(glyph.map(|glyph| div().pt(px(GLYPH_TOP)).flex_none().child(glyph)))
             .child(
                 div()
                     .flex_1()

@@ -21,6 +21,8 @@ use crate::ui::theme;
 const WIDTH: f32 = 340.0;
 const ROW_HEIGHT: f32 = 44.0;
 const HEAD_HEIGHT: f32 = 26.0;
+const HEAD_GAP_TOP: f32 = 8.0;
+const HEAD_PAD_TOP: f32 = 6.0;
 const SEARCH_HEIGHT: f32 = 30.0;
 const FOOT_HEIGHT: f32 = 32.0;
 const RADIUS: f32 = 12.0;
@@ -55,6 +57,7 @@ enum Line {
         title: String,
         provider_id: Option<String>,
         tail: String,
+        key: String,
     },
     Row(usize, bool),
 }
@@ -132,6 +135,7 @@ impl Picker {
                 title: RECENT.to_string(),
                 provider_id: None,
                 tail: String::new(),
+                key: String::new(),
             });
             for choice in recent {
                 lines.push(Line::Row(rows.len(), true));
@@ -156,6 +160,7 @@ impl Picker {
                 title: group.name.clone(),
                 provider_id: Some(group.provider_id.clone()),
                 tail: group.tail.clone(),
+                key: group.key.clone(),
             });
             for offer in offers {
                 lines.push(Line::Row(rows.len(), false));
@@ -218,10 +223,11 @@ impl Picker {
     fn jump_to_typed(&mut self) {
         let typed = self.typed.to_lowercase();
         let (rows, lines) = self.layout();
-        if let Some(at) = rows
-            .iter()
-            .position(|row| row.offer.pickable && row.offer.name.to_lowercase().starts_with(&typed))
-        {
+        if let Some(at) = rows.iter().position(|row| {
+            row.offer.pickable
+                && (row.offer.name.to_lowercase().starts_with(&typed)
+                    || (!row.key.is_empty() && row.key.to_lowercase().starts_with(&typed)))
+        }) {
             self.highlighted = Some(at);
             self.reveal(&lines);
         }
@@ -566,6 +572,9 @@ impl AskView {
         }
         let for_default = self.picker.as_ref().is_some_and(|picker| picker.for_default);
         self.close_picker(window, cx);
+        if self.kept_banner_provider() == Some(row.provider_id.as_str()) {
+            self.drop_kept_banner(None);
+        }
         let conversation = if for_default {
             None
         } else {
@@ -679,13 +688,20 @@ impl AskView {
                 if let Some(empty) = &choices.empty {
                     list.push(self.picker_empty(empty.clone(), &picker.add_focus, window, cx));
                 }
-                for line in &lines {
+                for (idx, line) in lines.iter().enumerate() {
                     match line {
                         Line::Head {
                             title,
                             provider_id,
                             tail,
-                        } => list.push(self.picker_head(title, provider_id.as_deref(), tail)),
+                            key,
+                        } => list.push(self.picker_head(
+                            title,
+                            provider_id.as_deref(),
+                            tail,
+                            key,
+                            idx == 0,
+                        )),
                         Line::Row(at, recent) => list.push(self.picker_row(
                             *at,
                             &rows[*at],
@@ -885,7 +901,14 @@ impl AskView {
             .into_any_element()
     }
 
-    fn picker_head(&self, title: &str, provider_id: Option<&str>, tail: &str) -> AnyElement {
+    fn picker_head(
+        &self,
+        title: &str,
+        provider_id: Option<&str>,
+        tail: &str,
+        key: &str,
+        first: bool,
+    ) -> AnyElement {
         let t = self.tokens;
         let mark = provider_id.map(|id| {
             let rgb = t.text_secondary.to_rgb();
@@ -901,8 +924,21 @@ impl AskView {
             );
             gpui_kit::img(picture).size(px(MARK)).flex_none()
         });
+        let sub = if !tail.is_empty() {
+            words::key_ending(tail)
+        } else if !key.is_empty() {
+            key.to_string()
+        } else {
+            String::new()
+        };
         div()
-            .h(px(HEAD_HEIGHT))
+            .h(px(if first { HEAD_HEIGHT } else { HEAD_HEIGHT + HEAD_PAD_TOP }))
+            .when(!first, |head| {
+                head.mt(px(HEAD_GAP_TOP))
+                    .pt(px(HEAD_PAD_TOP))
+                    .border_t_1()
+                    .border_color(theme::hairline(t.light))
+            })
             .px(px(ROW_INSET))
             .flex_none()
             .flex()
@@ -913,12 +949,12 @@ impl AskView {
             .text_color(t.text_muted)
             .children(mark)
             .child(div().min_w_0().truncate().child(title.to_string()))
-            .when(!tail.is_empty(), |head| {
+            .when(!sub.is_empty(), |head| {
                 head.child(
                     div()
                         .flex_none()
                         .font_weight(FontWeight::NORMAL)
-                        .child(words::key_ending(tail)),
+                        .child(sub),
                 )
             })
             .into_any_element()

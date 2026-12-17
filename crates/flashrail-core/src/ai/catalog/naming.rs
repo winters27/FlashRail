@@ -107,6 +107,7 @@ fn name_of(provider: &Provider, providers: &[Provider]) -> KeyName {
     let named = is_named(provider);
     let keyed = Service::KEYED.contains(&service);
     let full = match &qualifier {
+        Some(Qualifier::Tail(tail)) if named && keyed => format!("{title} ({}, key ending {tail})", service.name()),
         _ if named && keyed => format!("{title} ({})", service.name()),
         Some(Qualifier::Tail(tail)) => format!("{title} (key ending {tail})"),
         Some(Qualifier::Host(host)) => format!("{title} ({host})"),
@@ -115,6 +116,7 @@ fn name_of(provider: &Provider, providers: &[Provider]) -> KeyName {
     let tail = recognize::tail(provider.api_key.trim());
     let mention = match &qualifier {
         Some(Qualifier::Named(name)) => name.clone(),
+        Some(Qualifier::Tail(tail)) => format!("your key ending {tail}"),
         Some(Qualifier::Host(host)) => format!("your key at {host}"),
         _ if named => provider.name.trim().to_string(),
         _ if tail.is_empty() => title.clone(),

@@ -1236,10 +1236,13 @@ impl AskView {
     }
 
     fn show_screened(&mut self, screened: Screened, only_key: bool, cx: &mut Context<Self>) {
-        let same = self
-            .pasted
-            .as_ref()
-            .is_some_and(|pasted| pasted.screened.key == screened.key);
+        let same = self.pasted.as_ref().is_some_and(|pasted| {
+            pasted.screened.key == screened.key
+                && matches!(
+                    pasted.check,
+                    standing::Check::Idle | standing::Check::Checking { .. }
+                )
+        });
         if !same {
             self.hold_pasted(screened, only_key);
         }
@@ -2087,6 +2090,7 @@ impl AskView {
             .any(|c| c.id == id && c.open);
         self.armed_delete = None;
         if was_open {
+            self.drop_kept_banner(None);
             self.load_gen = self.load_gen.wrapping_add(1);
             let gen = self.load_gen;
             self.clear_pending_approval();
@@ -2701,24 +2705,39 @@ impl AskView {
                 .child(self.ai_mark(&provider, WHO_MARK, t.text_primary))
                 .child(
                     div()
-                        .debug_selector(|| "ask-who-model".to_string())
                         .min_w_0()
-                        .truncate()
-                        .text_color(t.text_primary)
-                        .child(model),
+                        .flex()
+                        .items_baseline()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .debug_selector(|| "ask-who-model".to_string())
+                                .min_w_0()
+                                .truncate()
+                                .text_color(t.text_primary)
+                                .child(model),
+                        )
+                        .when(!key.is_empty(), |cluster| {
+                            cluster
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(MICRO_TEXT))
+                                        .text_color(t.text_muted)
+                                        .child("\u{b7}"),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "ask-who-key".to_string())
+                                        .flex_none()
+                                        .max_w(px(WHO_KEY_MAX))
+                                        .truncate()
+                                        .text_size(px(MICRO_TEXT))
+                                        .text_color(t.text_muted)
+                                        .child(key),
+                                )
+                        }),
                 )
-                .when(!key.is_empty(), |content| {
-                    content.child(
-                        div()
-                            .debug_selector(|| "ask-who-key".to_string())
-                            .flex_none()
-                            .max_w(px(WHO_KEY_MAX))
-                            .truncate()
-                            .text_size(px(MICRO_TEXT))
-                            .text_color(t.text_muted)
-                            .child(format!("\u{b7} {key}")),
-                    )
-                })
                 .when(!place.is_empty(), |content| {
                     content.child(
                         div()
@@ -3042,18 +3061,27 @@ impl AskView {
             if works {
                 line = line
                     .child(self.ai_mark(&who.provider_id, CHIP_MARK, t.text_muted))
-                    .child(div().min_w_0().truncate().child(who.line.clone()))
-                    .when(!who.key.is_empty(), |line| {
-                        let selector = format!("ask-conv-key-{}", row.id);
-                        line.child(
-                            div()
-                                .debug_selector(move || selector.clone())
-                                .flex_none()
-                                .max_w(px(RAIL_KEY_MAX))
-                                .truncate()
-                                .child(format!("\u{b7} {}", who.key)),
-                        )
-                    });
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(div().min_w_0().truncate().child(who.line.clone()))
+                            .when(!who.key.is_empty(), |cluster| {
+                                let selector = format!("ask-conv-key-{}", row.id);
+                                cluster
+                                    .child(div().flex_none().child("\u{b7}"))
+                                    .child(
+                                        div()
+                                            .debug_selector(move || selector.clone())
+                                            .flex_none()
+                                            .max_w(px(RAIL_KEY_MAX))
+                                            .truncate()
+                                            .child(who.key.clone()),
+                                    )
+                            }),
+                    );
             } else {
                 let fix_id = row.id.clone();
                 let fix_key = SharedString::from(format!("ask-fix-{}", row.id));

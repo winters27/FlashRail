@@ -1038,6 +1038,10 @@ fn naming_a_second_key(cx: &mut TestAppContext) {
     );
     let field = ai.name_field();
     assert!(ai.focused(&field), "the name field opens focused");
+    assert!(
+        ai.cx.debug_bounds("ai-verdict-button-0").is_none(),
+        "Name this key hides while the name field is open"
+    );
     let line = ai.cx.debug_bounds("ai-verdict").expect("the verdict is drawn");
     let drawn = ai
         .cx
@@ -1175,6 +1179,10 @@ fn rename_shows_where_keys_meet(cx: &mut TestAppContext) {
     assert_eq!(selected, 0..value.len(), "the name opens selected");
     assert!(ai.focused(&field), "the name field opens focused");
     assert!(ai.cx.debug_bounds("ai-name-field").is_some());
+    assert!(
+        ai.cx.debug_bounds("ai-rename-google").is_none(),
+        "Rename hides while that card's name field is open"
+    );
 
     ai.enter_name();
     assert_eq!(ai.naming(), None, "Enter on the unchanged name closes it");
@@ -1225,6 +1233,10 @@ fn replace_instead_asks_once_then_replaces(cx: &mut TestAppContext) {
         .debug_bounds("ai-replace-instead-0")
         .expect("the armed button is drawn");
     assert_eq!(rest.origin.x, armed.origin.x, "the button's left edge stays");
+    assert!(
+        armed.size.width >= rest.size.width,
+        "the armed button stays at least as wide as its rest width: {armed:?} from {rest:?}"
+    );
 
     ai.click("ai-replace-instead-0");
     assert!(ai

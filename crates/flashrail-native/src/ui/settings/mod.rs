@@ -3289,7 +3289,10 @@ impl SettingsView {
             return true;
         }
 
-        if self.panels.ai.naming.is_some() && matches!(key_lower.as_str(), "escape" | "esc") {
+        if self.active == PanelId::Ai
+            && self.panels.ai.naming.is_some()
+            && matches!(key_lower.as_str(), "escape" | "esc")
+        {
             panels::ai_keys::close_naming(self, true, window, cx);
             return true;
         }

@@ -590,9 +590,17 @@ fn learn_check(facts: &mut KeyFacts, checked: &Checked, tail: String, at: i64) -
 /// each answer says in that key's facts while it is still held with the key it was listed with.
 /// A key that was accepted before and is now "not active yet" is refused: only a new key waits
 /// to be switched on. Answers each key's fresh verdict.
-async fn recheck(core: &'static Core, service: Service, siblings: &[Provider]) -> BTreeMap<String, Verdict> {
+async fn recheck(
+    core: &'static Core,
+    service: Service,
+    generation: u64,
+    siblings: &[Provider],
+) -> BTreeMap<String, Verdict> {
     let mut fresh = BTreeMap::new();
     for sibling in siblings {
+        if !core.catalogs.is_newest(service, generation) {
+            break;
+        }
         let mut probe = sibling.clone();
         probe.base_url = core
             .catalogs
@@ -622,7 +630,12 @@ async fn recheck(core: &'static Core, service: Service, siblings: &[Provider]) -
 /// Where a key the service accepted goes among the keys held for it (4.3): an empty v0.4.8 slot
 /// is filled; the only key of a keyed service, unnamed and refused by a check made now, is
 /// refilled; any other key of a keyed service stays and the new one sits beside it.
-async fn placement(core: &'static Core, service: Service, providers: &[Provider]) -> (Place, BTreeMap<String, Verdict>) {
+async fn placement(
+    core: &'static Core,
+    service: Service,
+    generation: u64,
+    providers: &[Provider],
+) -> (Place, BTreeMap<String, Verdict>) {
     let slots: Vec<Provider> = providers.iter().filter(|held| Service::of(held) == service).cloned().collect();
     if let Some(empty) = slots.iter().find(|held| held.api_key.trim().is_empty()) {
         return (Place::Fill(empty.id.clone()), BTreeMap::new());
@@ -633,7 +646,7 @@ async fn placement(core: &'static Core, service: Service, providers: &[Provider]
     if !Service::KEYED.contains(&service) {
         return (Place::Fill(first.id.clone()), BTreeMap::new());
     }
-    let fresh = recheck(core, service, &slots).await;
+    let fresh = recheck(core, service, generation, &slots).await;
     let place = match slots.as_slice() {
         [only] if !naming::is_named(only) && fresh.get(&only.id) == Some(&Verdict::NotAccepted) => {
             Place::Refill { id: only.id.clone(), fingerprint: fingerprint_of(only) }
@@ -701,7 +714,7 @@ pub async fn add_key(core: &'static Core, text: String, service: Option<Service>
     }
 
     let providers = core.prefs.inner.lock().await.ai.providers.clone();
-    let (place, fresh) = placement(core, service, &providers).await;
+    let (place, fresh) = placement(core, service, generation, &providers).await;
     let fallback_model = preset(service).model;
     save_checked(core, check, Saving { service, generation, candidate, place, checked, fallback_model, fresh }).await
 }
@@ -715,6 +728,10 @@ pub async fn add_keys(core: &'static Core, text: String) -> Vec<KeyCheck> {
     let mut checks = Vec::new();
     for (service, key) in &screened.keys {
         let mut check = add_key(core, key.clone(), Some(*service)).await;
+        if check.verdict == Verdict::Superseded {
+            checks.push(check);
+            break;
+        }
         let several = screened.keys.iter().filter(|(other, _)| other == service).count() > 1;
         if several && !check.words.is_empty() {
             check.words = format!("{}{}", words::key_ending_lead(&check.tail), check.words);
@@ -976,6 +993,9 @@ pub async fn rename(core: &'static Core, provider_id: &str, name: &str) -> Resul
         };
         let mut renamed = providers[index].clone();
         renamed.name = if name.is_empty() { naming::default_name(Service::of(&renamed)) } else { name.clone() };
+        if !naming::is_named(&renamed) {
+            renamed.name = naming::default_name(Service::of(&renamed));
+        }
         let taken = naming::is_named(&renamed)
             && providers
                 .iter()
@@ -1001,10 +1021,13 @@ pub async fn rename(core: &'static Core, provider_id: &str, name: &str) -> Resul
 /// chats and takes the new key, its address and a model it can ask; the new entry goes. Refused
 /// once the new key has answered, is answering, or has spending of its own.
 pub async fn replace_with(core: &'static Core, new_id: &str, old_id: &str) -> Result<String, String> {
+    if new_id == old_id {
+        return Err(GONE.to_string());
+    }
     let ai = core.prefs.inner.lock().await.ai.clone();
     let facts = core.keys.all();
     let usage = core.ledger.report(crate::dates::today());
-    let (Some(new), Some(old)) = (
+    let (Some(new), Some(_old)) = (
         ai.providers.iter().find(|held| held.id == new_id),
         ai.providers.iter().find(|held| held.id == old_id),
     ) else {
@@ -1013,7 +1036,6 @@ pub async fn replace_with(core: &'static Core, new_id: &str, old_id: &str) -> Re
     let offers = listing_for(new, facts.get(new_id))
         .map(|listing| offers_for(new, facts.get(new_id), &listing, &usage))
         .unwrap_or_default();
-    let mention = naming::key_name(old, &ai.providers).mention;
 
     let mut answer = Err(GONE.to_string());
     crate::commands::settings::change_preferences(core, |prefs| {
@@ -1024,6 +1046,7 @@ pub async fn replace_with(core: &'static Core, new_id: &str, old_id: &str) -> Re
         ) else {
             return;
         };
+        let mention = naming::key_name(&old, &ai.providers).mention;
         let service = Service::of(&new);
         if service != Service::of(&old) {
             answer = Err(words::cant_replace_other_service());
