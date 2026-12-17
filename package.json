@@ -1,6 +1,6 @@
 {
   "name": "flashrail",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "The open-source Raycast alternative for Windows: native Rust, with Raycast's extensions and widgets",
   "keywords": [
     "windows",

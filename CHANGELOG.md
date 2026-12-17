@@ -19,6 +19,15 @@ IPC surface, the dependencies added, and every commit body in full. Use the
 relevant subset under recognizable feature labels, with measured results where
 available.
 
+## 0.6.0
+
+- **AI Chat & Quick AI:** Native AI Chat now runs directly in FlashRail, with inline Quick AI answers in the launcher (press Tab), Anthropic Claude support alongside Google Gemini and OpenAI, automatic key detection and live model lists showing free vs. paid pricing and per-chat spend, multiple keys per service, thinking effort controls, standing instructions, and full conversation rail management (pin, rename, search, export, edit, and retry in place).
+- **Smarter AI tools:** AI Chat can now inspect drive free space, RAM, battery, CPU, displays, running processes, and folder-scoped file sizes/dates, search the web through DuckDuckGo when no SearXNG URL is set, read web pages safely, and pop approval cards for file actions like moving installers to the Recycle Bin.
+- **Dedicated Dictation worker:** Local speech models (Cohere Transcribe and Parakeet) now run in a separate `FlashRail Dictation` child process (`flashrail-dictation.exe`) that unloads cleanly after idle time and returns all ONNX memory to Windows immediately, shrinking `flashrail-app.exe` by 21 MB. Settings > Dictation adds a **Keep model warm** slider (default 30 seconds) and an **Unload now** button.
+- **Richer Now Playing widget:** Unwraps WebView2 apps (such as StreamNook) to show the real host app name and icon instead of `msedgewebview2`, displays extra album/subtitle metadata when available, uses the real app icon tile when cover art is absent, and adds a corner app badge over album art.
+- **Drives & paths above Web Search:** Mounted USB drives, SSDs, and HDDs are now searchable directly by drive letter, volume label, or storage type above Web Search, and typing a drive or folder path puts opening that path and its matching files above Web Search.
+- **Launcher, file index & polish:** Fixed a Windows activation race that could leave the launcher visible without keyboard focus while churning the file index (cutting shown-state index CPU from 65% to 14% and hidden idle to 0.1%), quieted Settings notices without the side stripe, restored native Control Panel icons and distinct Store/Settings icons, added retry backoff and a **Review** badge for parked extension updates, and fixed Gemini 3+ tool-call streaming and 503 overload retries.
+
 ## 0.5.0
 
 Sill is now **FlashRail**: a new native Windows app, with no browser inside.
