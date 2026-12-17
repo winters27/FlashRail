@@ -454,7 +454,9 @@ impl Core {
             sapi: crate::tts::sapi::Sapi::default(),
             dictation,
             updates: crate::update::Updates::default(),
-            whisper: crate::dictation::server::WhisperServer::new(),
+            whisper: crate::dictation::server::WhisperServer::with_keep_warm(
+                read.dictation.keep_warm_seconds,
+            ),
             engine_updates: crate::dictation::engine_update::EngineUpdates::default(),
             clipboard_history,
             icons,
@@ -478,7 +480,9 @@ impl Core {
             pinning: crate::commands::system::Pinning::default(),
             recent,
             recording: crate::record::RecordingService::new(),
-            local_model: crate::dictation::resident::Resident::default(),
+            local_model: crate::dictation::resident::Resident::with_keep_warm(
+                read.dictation.keep_warm_seconds,
+            ),
             model_installs: crate::dictation::assets::Installs::default(),
             actions: crate::actions::builtins(),
             hotkeys: crate::hotkey_host::Host::default(),
@@ -591,6 +595,8 @@ impl Core {
                     .ok()
                 })
                 .flatten();
+            self.whisper.stop();
+            self.local_model.unload();
             self.workers.close_all();
             let report = self.threads.stop_all(deadline);
             if let Some(paying) = paying {

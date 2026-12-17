@@ -54,7 +54,10 @@ pub fn set_dictation_settings(core: &'static Core, settings: DictationSettings) 
         None
     };
 
+    let keep_warm = settings.keep_warm_seconds;
     state.set_settings(settings);
+    core.local_model.set_keep_warm(core, keep_warm);
+    core.whisper.set_keep_warm(keep_warm);
 
     // Rebinding is a teardown plus a fresh install, so this is also what
     // applies a changed chord.
@@ -353,4 +356,9 @@ pub fn clear_dictation_history(core: &'static Core) -> Result<usize, String> {
 /// Stops the local server, releasing the model's memory.
 pub fn stop_whisper_server(core: &'static Core) {
     core.whisper.stop();
+}
+
+/// Unloads the local dictation worker process, releasing the model's memory.
+pub fn unload_local_dictation(core: &'static Core) {
+    core.local_model.unload();
 }

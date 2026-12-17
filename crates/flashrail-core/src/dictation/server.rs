@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,7 @@ use crate::core::Core;
 use crate::dictation::assets;
 use crate::dictation::engine;
 use crate::dictation::error::{DictationError, Result};
+use crate::dictation::models::DEFAULT_KEEP_WARM_SECONDS;
 use crate::helper::{Helper, Io, Spec};
 use crate::job::Job;
 use crate::threads::{Threads, Writes};
@@ -39,11 +40,9 @@ pub const RUNTIME: &str = "whisper";
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const READY_POLL: Duration = Duration::from_millis(100);
 
-/// Shut an idle server down rather than hold its model resident forever.
-/// Long enough that a normal working day never pays the reload, short enough
-/// that a machine left alone overnight gets its gigabyte back.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-const IDLE_CHECK: Duration = Duration::from_secs(60);
+/// Maximum sleep slice for the idle watchdog so shorter timeouts (e.g. 30 s)
+/// and live `keep_warm_seconds` reductions fire promptly without busy-waiting.
+const IDLE_CHECK_CAP: Duration = Duration::from_secs(10);
 
 /// Lines of server output kept for error reporting.
 const LOG_TAIL: usize = 24;
@@ -134,7 +133,6 @@ pub struct ServerSnapshot {
     pub memory_bytes: u64,
 }
 
-#[derive(Default)]
 struct Inner {
     running: Mutex<Option<Running>>,
     /// Serialises starts so two dictations racing on a cold server do not
@@ -150,6 +148,23 @@ struct Inner {
     /// on the one about to go. Read and written under `running`, which is
     /// what makes "no lease was taken after this was set" true.
     retiring: AtomicBool,
+    /// Configured keep-warm timeout in seconds. `0` stops as soon as the last
+    /// active lease drops.
+    keep_warm: AtomicU64,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            running: Mutex::new(None),
+            starting: tokio::sync::Mutex::new(()),
+            watchdog: Mutex::new(false),
+            job: OnceLock::new(),
+            leases: AtomicUsize::new(0),
+            retiring: AtomicBool::new(false),
+            keep_warm: AtomicU64::new(DEFAULT_KEEP_WARM_SECONDS),
+        }
+    }
 }
 
 /// A running server, held for the length of one transcription.
@@ -199,7 +214,19 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.0.leases.fetch_sub(1, Ordering::SeqCst);
+        let prev = self.0.leases.fetch_sub(1, Ordering::SeqCst);
+        if prev == 1 {
+            if self.0.keep_warm.load(Ordering::SeqCst) == 0 {
+                WhisperServer {
+                    inner: Arc::clone(&self.0),
+                }
+                .stop();
+            } else if let Ok(mut state) = self.0.running.lock() {
+                if let Some(running) = state.as_mut() {
+                    running.last_used = Instant::now();
+                }
+            }
+        }
     }
 }
 
@@ -212,6 +239,33 @@ pub struct WhisperServer {
 impl WhisperServer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_keep_warm(secs: u64) -> Self {
+        let server = Self::default();
+        server.inner.keep_warm.store(secs, Ordering::SeqCst);
+        server
+    }
+
+    /// Updates the keep-warm timeout in seconds. Stops an idle server right
+    /// away when set to `0` or when it has already been idle past `secs`.
+    pub fn set_keep_warm(&self, secs: u64) {
+        self.inner.keep_warm.store(secs, Ordering::SeqCst);
+        let should_stop = {
+            let Ok(state) = self.inner.running.lock() else {
+                return;
+            };
+            match state.as_ref() {
+                Some(running) => {
+                    self.inner.leases.load(Ordering::SeqCst) == 0
+                        && (secs == 0 || running.last_used.elapsed() >= Duration::from_secs(secs))
+                }
+                None => false,
+            }
+        };
+        if should_stop {
+            self.stop();
+        }
     }
 
     /// The job of its own every spawned server starts in, or `None` where it
@@ -239,7 +293,7 @@ impl WhisperServer {
             pid,
             uptime_seconds: running.started.elapsed().as_secs(),
             idle_seconds: running.last_used.elapsed().as_secs(),
-            idle_timeout_seconds: IDLE_TIMEOUT.as_secs(),
+            idle_timeout_seconds: self.inner.keep_warm.load(Ordering::SeqCst),
             memory_bytes: working_set(pid),
         })
     }
@@ -436,16 +490,34 @@ impl WhisperServer {
         let inner = Arc::clone(&self.inner);
         let spawned = threads.spawn("flashrail-whisper-idle", Writes::No, move |stop| {
                 loop {
-                    if stop.wait_until(Instant::now() + IDLE_CHECK) {
+                    let wait = {
+                        let timeout = Duration::from_secs(inner.keep_warm.load(Ordering::SeqCst));
+                        let Ok(state) = inner.running.lock() else {
+                            break;
+                        };
+                        match state.as_ref() {
+                            Some(_) if inner.leases.load(Ordering::SeqCst) > 0 => IDLE_CHECK_CAP,
+                            Some(running) => {
+                                let remaining = timeout.saturating_sub(running.last_used.elapsed());
+                                remaining.min(IDLE_CHECK_CAP)
+                            }
+                            None => Duration::ZERO,
+                        }
+                    };
+                    if !wait.is_zero() && stop.wait_until(Instant::now() + wait) {
                         return;
                     }
 
                     let idle = {
+                        let timeout = Duration::from_secs(inner.keep_warm.load(Ordering::SeqCst));
                         let Ok(state) = inner.running.lock() else {
                             continue;
                         };
                         match state.as_ref() {
-                            Some(running) => running.last_used.elapsed() >= IDLE_TIMEOUT,
+                            Some(running) => {
+                                inner.leases.load(Ordering::SeqCst) == 0
+                                    && running.last_used.elapsed() >= timeout
+                            }
                             None => false,
                         }
                     };
@@ -856,7 +928,7 @@ mod tests {
             "a loaded whisper model holds far more than {} bytes",
             live.memory_bytes
         );
-        assert_eq!(live.idle_timeout_seconds, IDLE_TIMEOUT.as_secs());
+        assert_eq!(live.idle_timeout_seconds, DEFAULT_KEEP_WARM_SECONDS);
 
         server.stop();
         assert!(!server.is_running());

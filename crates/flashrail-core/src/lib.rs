@@ -750,6 +750,9 @@ pub fn apply_dictation(
     // Before the arming below, so there is no instant in which the hook is
     // armed and the refusal is not in place.
     service.set_paused(paused);
+    core.local_model
+        .set_keep_warm(core, settings.keep_warm_seconds);
+    core.whisper.set_keep_warm(settings.keep_warm_seconds);
 
     if !settings.enabled {
         service.disable_hotkey();

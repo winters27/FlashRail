@@ -4,6 +4,20 @@
 use crate::dictation::provider::ProviderConfig;
 use serde::{Deserialize, Serialize};
 
+/// Default idle keep-warm duration for local dictation models (30 seconds).
+pub const DEFAULT_KEEP_WARM_SECONDS: u64 = 30;
+
+/// Stepped keep-warm durations offered in Settings: Off, 30s, 2m, 5m, 15m, 30m.
+pub const KEEP_WARM_STOPS: [u64; 6] = [0, 30, 120, 300, 900, 1800];
+
+fn default_keep_warm_seconds() -> u64 {
+    DEFAULT_KEEP_WARM_SECONDS
+}
+
+fn is_default_keep_warm_seconds(value: &u64) -> bool {
+    *value == DEFAULT_KEEP_WARM_SECONDS
+}
+
 /// A microphone the user can pick in settings.
 ///
 /// `id` is cpal's stable `DeviceId` rendered through `Display`; cpal
@@ -126,6 +140,13 @@ pub struct DictationSettings {
     /// anything it reliably mangles. Sent as the transcription prompt, which
     /// is what every Whisper-compatible endpoint uses to bias decoding.
     pub vocabulary: String,
+    /// Seconds to keep a local speech model warm after a dictation finishes.
+    /// Zero closes the dictation worker immediately after each dictation.
+    #[serde(
+        default = "default_keep_warm_seconds",
+        skip_serializing_if = "is_default_keep_warm_seconds"
+    )]
+    pub keep_warm_seconds: u64,
 }
 
 /// Where a finished transcript goes.
@@ -175,6 +196,7 @@ impl Default for DictationSettings {
             retain_days: 0,
             sound_enabled: true,
             vocabulary: String::new(),
+            keep_warm_seconds: DEFAULT_KEEP_WARM_SECONDS,
         }
     }
 }
@@ -264,4 +286,37 @@ pub struct LocalSetupStatus {
     pub runs_on: crate::dictation::assets::Engine,
     /// Parakeet only: the model is loaded into Flashrail right now.
     pub loaded: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_warm_defaults_to_thirty_seconds_omits_default_and_round_trips_others() {
+        let default = DictationSettings::default();
+        assert_eq!(default.keep_warm_seconds, DEFAULT_KEEP_WARM_SECONDS);
+        assert_eq!(default.keep_warm_seconds, 30);
+
+        let default_json = serde_json::to_string(&default).expect("serialize default");
+        assert!(
+            !default_json.contains("keepWarmSeconds"),
+            "default keep_warm_seconds must be omitted to match v0.4.8 golden JSON: {default_json}"
+        );
+        let parsed: DictationSettings = serde_json::from_str(&default_json).expect("parse default");
+        assert_eq!(parsed.keep_warm_seconds, DEFAULT_KEEP_WARM_SECONDS);
+
+        for &stop in &KEEP_WARM_STOPS {
+            let mut settings = DictationSettings::default();
+            settings.keep_warm_seconds = stop;
+            let json = serde_json::to_string(&settings).expect("serialize stop");
+            if stop == DEFAULT_KEEP_WARM_SECONDS {
+                assert!(!json.contains("keepWarmSeconds"));
+            } else {
+                assert!(json.contains("\"keepWarmSeconds\""));
+            }
+            let back: DictationSettings = serde_json::from_str(&json).expect("round-trip stop");
+            assert_eq!(back.keep_warm_seconds, stop);
+        }
+    }
 }
