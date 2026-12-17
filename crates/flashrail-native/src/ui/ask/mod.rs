@@ -50,7 +50,7 @@ use gpui_kit::{
 use crate::ui::ask::actions::{note_line, quiet_action, thought_line};
 use crate::ui::ask::brain::AskBrain;
 use crate::ui::ask::chip::{chip, chip_label, ChipView};
-use crate::ui::ask::edit::{Editor, ReopenEditor};
+use crate::ui::ask::edit::{Editor, EditorDraft, ReopenEditor};
 use crate::ui::ask::events::{AskChanges, AskEvents, AskStreamEvent};
 use crate::ui::ask::picker::Picker;
 use crate::ui::ask::row_menu::{rail_group_head, Rename, RowMenu};
@@ -731,7 +731,7 @@ pub struct AskView {
     effort_in_flight: bool,
     effort_waiting_next_turn: bool,
     editor: Option<Editor>,
-    editor_draft: Option<(String, usize, String)>,
+    editor_draft: Option<EditorDraft>,
     pending_reopen_editor: Option<ReopenEditor>,
     pub turns: Vec<Turn>,
     pub spent: Spent,
@@ -819,7 +819,7 @@ pub struct AskView {
     transcript_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     row_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
-    more_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    more_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1041,7 +1041,7 @@ impl AskView {
             transcript_bounds: Rc::new(Cell::new(None)),
             editor_bounds: Rc::new(Cell::new(None)),
             row_bounds: Rc::new(RefCell::new(HashMap::new())),
-            more_bounds: Rc::new(Cell::new(None)),
+            more_bounds: Rc::new(RefCell::new(HashMap::new())),
             _subscriptions: subscriptions,
         };
         view.load_initial(cx);
@@ -2062,8 +2062,20 @@ impl AskView {
                     self.effort_waiting_next_turn = false;
                     self.spent = finished.spent;
                     self.expanded_thinking.retain(|(t, _)| *t != usize::MAX);
+                    let stopped_kept = words::stopped_kept();
+                    let empty_kept = words::empty_kept();
                     match self.running_turn.take() {
-                        Some(RunningTurn::Again { conversation, .. }) => {
+                        Some(RunningTurn::Again {
+                            conversation,
+                            kept_turns,
+                        }) => {
+                            if self
+                                .turn_notes
+                                .iter()
+                                .any(|note| note == &stopped_kept || note == &empty_kept)
+                            {
+                                self.turns = kept_turns;
+                            }
                             self.reload_transcript_of(conversation, cx);
                         }
                         Some(RunningTurn::Edit {
@@ -2073,19 +2085,23 @@ impl AskView {
                             edited,
                             dropped_attachments,
                             replaces_many,
-                            ..
+                            kept_turns,
                         }) => {
-                            let stopped = self
+                            let kept_reason = self
                                 .turn_notes
                                 .iter()
-                                .any(|note| note == &words::stopped_kept());
-                            if stopped {
+                                .find(|note| *note == &stopped_kept || *note == &empty_kept)
+                                .cloned();
+                            if let Some(reason) = kept_reason {
+                                self.turns = kept_turns;
+                                self.turn_notes
+                                    .retain(|note| note != &stopped_kept && note != &empty_kept);
                                 self.pending_reopen_editor = Some(ReopenEditor {
                                     conversation: conversation.clone(),
                                     from_last,
                                     expected,
                                     text: edited,
-                                    error: Some(words::stopped_kept()),
+                                    error: Some(reason),
                                     dropped_attachments,
                                     replaces_many,
                                 });
@@ -2209,7 +2225,8 @@ impl AskView {
     }
 
     fn apply_turn_failure(&mut self, why: String, parts: Vec<Part>, cx: &mut Context<Self>) {
-        if why == words::chat_deleted() {
+        let deleted = why == words::chat_deleted();
+        if deleted {
             self.shown_chat = None;
         }
         match self.running_turn.take() {
@@ -2221,8 +2238,10 @@ impl AskView {
                 self.failed = Some(Failed::Again);
                 self.error_from_turn = Some(why.clone());
                 self.error = Some(why);
-                self.error_retryable = true;
-                self.reload_transcript_of(conversation, cx);
+                self.error_retryable = !deleted;
+                if !deleted {
+                    self.reload_transcript_of(conversation, cx);
+                }
             }
             Some(RunningTurn::Edit {
                 conversation,
@@ -2235,19 +2254,25 @@ impl AskView {
             }) => {
                 self.turns = kept_turns;
                 self.failed = Some(Failed::Edit);
-                self.error_from_turn = None;
-                self.error = None;
-                self.error_retryable = false;
-                self.pending_reopen_editor = Some(ReopenEditor {
-                    conversation: conversation.clone(),
-                    from_last,
-                    expected,
-                    text: edited,
-                    error: Some(why),
-                    dropped_attachments,
-                    replaces_many,
-                });
-                self.reload_transcript_of(conversation, cx);
+                if deleted {
+                    self.error_from_turn = Some(why.clone());
+                    self.error = Some(why);
+                    self.error_retryable = false;
+                } else {
+                    self.error_from_turn = None;
+                    self.error = None;
+                    self.error_retryable = false;
+                    self.pending_reopen_editor = Some(ReopenEditor {
+                        conversation: conversation.clone(),
+                        from_last,
+                        expected,
+                        text: edited,
+                        error: Some(why),
+                        dropped_attachments,
+                        replaces_many,
+                    });
+                    self.reload_transcript_of(conversation, cx);
+                }
             }
             Some(RunningTurn::Ask { text, attachments }) => {
                 let whole: String = parts
@@ -3009,20 +3034,7 @@ impl AskView {
                     return true;
                 }
                 "b" | "B" => {
-                    self.close_picker_restoring_focus(window, cx);
-                    self.close_row_menu(true, window, cx);
-                    self.save_rename_no_focus(cx);
-                    self.sidebar_open = !self.sidebar_open;
-                    if !self.sidebar_open
-                        && self
-                            .sidebar_filter
-                            .read(cx)
-                            .focus_handle(cx)
-                            .is_focused(window)
-                    {
-                        self.composer.update(cx, |input, cx| input.focus(window, cx));
-                    }
-                    cx.notify();
+                    self.toggle_sidebar(window, cx);
                     return true;
                 }
                 "w" | "W" => {
@@ -3047,10 +3059,16 @@ impl AskView {
                 _ => {}
             }
         }
+
+        // IME composition belongs to the active field (R-B33).
+        if self.ime_composing(window, cx) {
+            return false;
+        }
+
         if plain && !self.embedded {
             if key == "f2" {
                 if let Some(id) = self.row_chord_target(window, cx) {
-                    self.start_rename(id, window, cx);
+                    self.start_rename(id, None, window, cx);
                 }
                 return true;
             }
@@ -3062,21 +3080,9 @@ impl AskView {
             }
         }
 
-        // IME composition belongs to the active field (R-B33).
-        if self.ime_composing(window, cx) {
-            return false;
-        }
-
         // Step 2: The focused owner handles its own keys, and only while it has focus.
         if self.picker_focused(window, cx) {
-            let was_open = self.picker.is_some();
-            let taken = self.picker_key(event, window, cx).unwrap_or(false);
-            if was_open && self.picker.is_none() {
-                self.picker_focus_sub = None;
-                let back = self.picker_return_focus.take();
-                self.restore_focus(back, window, cx);
-            }
-            return taken;
+            return self.picker_key(event, window, cx).unwrap_or(false);
         }
         if self.row_menu_focused(window, cx) {
             return self.row_menu_key(event, window, cx);
@@ -3216,6 +3222,10 @@ impl AskView {
                 cx.notify();
                 return true;
             }
+            if self.editor.is_some() {
+                self.cancel_editor(window, cx);
+                return true;
+            }
         }
 
         if self.composer.read(cx).focus_handle(cx).is_focused(window) {
@@ -3236,6 +3246,23 @@ impl AskView {
         }
 
         false
+    }
+
+    /// Toggles the rail open or closed, closing transient overlays and saving any open rename.
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_sidebar_focus = self.rename_focused(window, cx)
+            || self.sidebar_filter_focused(window, cx)
+            || self.rename.is_some();
+        self.close_picker_restoring_focus(window, cx);
+        self.close_row_menu(true, window, cx);
+        self.save_rename_no_focus(cx);
+        self.sidebar_open = !self.sidebar_open;
+        if !self.sidebar_open
+            && (had_sidebar_focus || self.sidebar_filter_focused(window, cx))
+        {
+            self.composer.update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
     }
 
     /// Opens conversation `id` from its rail row's Fix (or Ctrl+Enter on the row): the keyboard
@@ -3401,10 +3428,9 @@ impl AskView {
                                     view.set_hovered(SharedString::from("ask-sidebar-btn"), *over, cx)
                                 })
                             }))
-                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
                                 guard("ask toggle sidebar", || {
-                                    view.sidebar_open = !view.sidebar_open;
-                                    cx.notify();
+                                    view.toggle_sidebar(window, cx);
                                 })
                             }))
                             .child(sidebar_glyph(if toggle_hovered {
@@ -3873,6 +3899,10 @@ impl AskView {
             self.is_hovered(&row_key) || self.is_hovered(&bin_key) || self.is_hovered(&more_key);
         let walked = self.sidebar_selected.as_deref() == Some(row.id.as_str());
         let armed = self.armed_delete.as_deref() == Some(row.id.as_str());
+        let menu_here = self
+            .row_menu
+            .as_ref()
+            .is_some_and(|m| m.conversation == row.id);
         let bin_hovered = self.is_hovered(&bin_key);
         let open = self.shown_chat.as_deref() == Some(row.id.as_str());
         let id = row.id.clone();
@@ -4109,7 +4139,13 @@ impl AskView {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .opacity(if hovered || armed { 1.0 } else { 0.0 })
+                    .opacity(if hovered || armed {
+                        1.0
+                    } else if menu_here {
+                        0.65
+                    } else {
+                        0.0
+                    })
                     .on_hover(cx.listener(move |view, over: &bool, _, cx| {
                         guard("ask bin hover", || {
                             view.set_hovered(bin_key.clone(), *over, cx);
@@ -5456,7 +5492,7 @@ impl AskView {
             .flatten()
             .map(|bounds| {
                 let says = if self.in_flight_turn || self.streaming {
-                    wait_words().to_string()
+                    "Change effort (model after answer)  Ctrl+M".to_string()
                 } else {
                     words::chip_tooltip()
                 };
@@ -5814,7 +5850,10 @@ impl AskView {
                         let turn_text = turn.text.clone();
                         let is_last = Some(turn_idx) == last_assistant;
                         let show_actions = !self.embedded && !self.streaming && !self.in_flight_turn;
-                        let show_again = is_last && self.shown_chat.is_some();
+                        let show_again = is_last
+                            && turn_idx + 1 == self.turns.len()
+                            && self.shown_chat.is_some()
+                            && !self.send_block();
                         let again_tip = (show_again && self.tip_shown(TipOn::Again))
                             .then(|| self.again_bounds.get())
                             .flatten()
@@ -5832,7 +5871,9 @@ impl AskView {
                             self.turn_notes
                                 .iter()
                                 .enumerate()
-                                .map(|(idx, words)| note_line(idx, words, &t))
+                                .map(|(idx, words)| {
+                                    note_line(idx, words, &t, &mut self.icons.borrow_mut())
+                                })
                                 .collect()
                         } else {
                             Vec::new()
@@ -5958,7 +5999,9 @@ impl AskView {
                         self.turn_notes
                             .iter()
                             .enumerate()
-                            .map(|(idx, words)| note_line(idx, words, &t))
+                            .map(|(idx, words)| {
+                                note_line(idx, words, &t, &mut self.icons.borrow_mut())
+                            })
                             .collect()
                     } else {
                         Vec::new()

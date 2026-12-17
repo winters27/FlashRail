@@ -8,7 +8,7 @@ use gpui_kit::{
     MouseDownEvent, Pixels, Point, Role, SharedString, Subscription, Window,
 };
 
-use super::{noted, AskView, META_TEXT, MICRO_TEXT};
+use super::{noted_row, AskView, META_TEXT, MICRO_TEXT};
 use crate::ui::guard::{guard, polled};
 use crate::ui::settings::tokens::SettingsTokens;
 use crate::ui::theme;
@@ -16,7 +16,7 @@ use crate::ui::theme;
 const MENU_WIDTH: f32 = 176.0;
 const MENU_RADIUS: f32 = 10.0;
 const MENU_INSET: f32 = 4.0;
-const MENU_DEPTH: f32 = 104.0;
+const MENU_DEPTH: f32 = 92.0;
 const ITEM_HEIGHT: f32 = 28.0;
 const ITEM_RADIUS: f32 = 6.0;
 const ITEM_PAD_X: f32 = 8.0;
@@ -59,6 +59,7 @@ pub(super) struct Rename {
     pub(super) conversation: String,
     pub(super) original: String,
     pub(super) state: Entity<InputState>,
+    pub(super) return_focus: Option<FocusHandle>,
     _sub: Subscription,
 }
 
@@ -158,6 +159,11 @@ impl AskView {
         self.is_copied(&format!("conv:{id}"))
     }
 
+    /// Last laid-out bounds of rail row `id`'s More button, if rendered.
+    pub(crate) fn row_more_bounds(&self, id: &str) -> Option<Bounds<Pixels>> {
+        self.more_bounds.borrow().get(id).copied()
+    }
+
     /// The target conversation id for F2 and the menu key: the highlighted rail row while the
     /// rail filter has focus, else the open conversation if it has a saved row.
     pub(super) fn row_chord_target(&self, window: &Window, cx: &App) -> Option<String> {
@@ -218,7 +224,7 @@ impl AskView {
     }
 
     /// Opens the row menu for `id` without changing which conversation is open.
-    pub(super) fn open_row_menu(
+    pub(crate) fn open_row_menu(
         &mut self,
         id: String,
         opener: Option<Bounds<Pixels>>,
@@ -338,7 +344,7 @@ impl AskView {
         };
         let id = menu.conversation;
         match at {
-            0 => self.start_rename(id, window, cx),
+            0 => self.start_rename(id, menu.return_focus, window, cx),
             1 => {
                 let pinned = self
                     .conversations
@@ -393,6 +399,7 @@ impl AskView {
     pub(super) fn start_rename(
         &mut self,
         id: String,
+        return_focus: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -415,6 +422,15 @@ impl AskView {
                 return;
             }
         }
+        let return_focus = return_focus.or_else(|| {
+            if self.picker.is_some() {
+                self.picker_return_focus.take()
+            } else if let Some(prev_menu) = self.row_menu.take() {
+                prev_menu.return_focus
+            } else {
+                window.focused(cx)
+            }
+        });
         self.drop_picker();
         self.drop_row_menu();
         self.save_rename_no_focus(cx);
@@ -443,6 +459,7 @@ impl AskView {
             conversation: id,
             original,
             state,
+            return_focus,
             _sub: sub,
         });
         cx.notify();
@@ -463,12 +480,17 @@ impl AskView {
         let ans = self.brain.ai_rename(id, folded);
         cx.spawn(async move |view, cx| {
             polled("ask rename conversation", async move {
-                if let Ok(list) = ans.await {
-                    let _ = view.update(cx, |view, cx| {
-                        view.take_conversations(list);
-                        cx.notify();
-                    });
-                }
+                let res = ans.await;
+                let _ = view.update(cx, |view, cx| {
+                    match res {
+                        Ok(list) => view.take_conversations(list),
+                        Err(why) => {
+                            view.error = Some(why);
+                            view.error_retryable = false;
+                        }
+                    }
+                    cx.notify();
+                });
             })
             .await
         })
@@ -476,17 +498,18 @@ impl AskView {
         cx.notify();
     }
 
-    /// Saves the open rename and returns focus to the composer.
+    /// Saves the open rename and returns focus to what had it before renaming (or the composer).
     pub(super) fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.rename.as_mut().and_then(|r| r.return_focus.take());
         self.save_rename_no_focus(cx);
-        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        self.restore_focus(back, window, cx);
     }
 
     /// Cancels the open rename without saving (dropping its blur subscription first) and returns
-    /// focus to the composer.
+    /// focus to what had it before renaming (or the composer).
     pub(super) fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rename.take().is_some() {
-            self.composer.update(cx, |input, cx| input.focus(window, cx));
+        if let Some(rename) = self.rename.take() {
+            self.restore_focus(rename.return_focus, window, cx);
             cx.notify();
         }
     }
@@ -646,7 +669,7 @@ impl AskView {
                     cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                         guard("ask more press", || {
                             cx.stop_propagation();
-                            let opener = view.more_bounds.get();
+                            let opener = view.more_bounds.borrow().get(&id).copied();
                             let anchor = if opener.is_none() {
                                 Some(event.position)
                             } else {
@@ -656,7 +679,7 @@ impl AskView {
                         })
                     }),
                 )
-                .child(noted(more_bounds))
+                .child(noted_row(more_bounds, row_id.to_string()))
                 .children(glyph)
                 .into_any_element();
         }
@@ -674,13 +697,16 @@ impl AskView {
     }
 
     fn pressed_outside_row_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self
-            .row_menu
-            .as_ref()
-            .and_then(|m| m.opener)
-            .is_some_and(|bounds| bounds.contains(&at))
-        {
-            return;
+        if let Some(menu) = self.row_menu.as_ref() {
+            let on_opener = menu.opener.is_some_and(|bounds| bounds.contains(&at))
+                || self
+                    .more_bounds
+                    .borrow()
+                    .get(&menu.conversation)
+                    .is_some_and(|bounds| bounds.contains(&at));
+            if on_opener {
+                return;
+            }
         }
         if self.row_menu.take().is_some() {
             cx.notify();
@@ -816,8 +842,8 @@ impl AskView {
             anchored().anchor(Anchor::TopLeft).position(at)
         } else if let Some(opener) = menu.opener {
             anchored()
-                .anchor(Anchor::TopLeft)
-                .attach(opener, Anchor::BottomLeft)
+                .anchor(Anchor::TopRight)
+                .attach(opener, Anchor::BottomRight)
                 .offset(point(px(0.0), px(OPENER_GAP)))
         } else if let Some(row_bounds) = self.row_bounds.borrow().get(&menu.conversation).copied() {
             anchored()

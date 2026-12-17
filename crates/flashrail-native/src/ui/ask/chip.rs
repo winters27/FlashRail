@@ -108,12 +108,12 @@ pub fn chip(view: ChipView<'_>) -> Stateful<Div> {
                 .child(view.model),
         )
         .when(!view.effort.is_empty(), |chip| {
-            chip.child(
+            chip.child(div().flex_none().child("\u{b7}")).child(
                 div()
                     .debug_selector(|| "ask-whom-effort".to_string())
                     .flex_none()
                     .whitespace_nowrap()
-                    .child(format!("\u{b7} {}", view.effort)),
+                    .child(view.effort),
             )
         })
         .children(view.tip);

@@ -650,7 +650,8 @@ fn the_rail_foot_opens_spending(cx: &mut TestAppContext) {
         .contains(&AskCall::OpenSettings(Some("ai:spending".into()))));
 }
 
-/// While an answer arrives the chip says to wait, and the picker switches nothing.
+/// While an answer arrives, opening the picker keeps the quiet placeholder; attempting to switch
+/// models says to wait and switches nothing.
 #[gpui::test]
 fn switching_mid_turn_says_to_wait(cx: &mut TestAppContext) {
     let (view, vcx, fake) = open(cx, |fake| {
@@ -661,8 +662,9 @@ fn switching_mid_turn_says_to_wait(cx: &mut TestAppContext) {
     press(vcx, "enter");
     pressed_down(vcx, "ask-whom-chip");
     assert!(picker_open(&view, vcx));
-    assert_eq!(view.read_with(vcx, |v, _| v.composer_says()), words::wait_to_switch());
+    assert_ne!(view.read_with(vcx, |v, _| v.composer_says()), words::wait_to_switch());
     press(vcx, "enter");
+    assert_eq!(view.read_with(vcx, |v, _| v.composer_says()), words::wait_to_switch());
     assert!(!fake
         .calls()
         .iter()
@@ -2899,4 +2901,339 @@ fn ime_composition_keeps_enter_and_escape_in_composer_editor_and_rename(
         .calls()
         .iter()
         .any(|c| matches!(c, AskCall::Rename(id, title) if id == "c1" && title.contains("\u{4f60}\u{597d}"))));
+}
+
+/// An empty-answer Edit (`AiNoted(words::empty_kept())` + `AiDone`) reopens the editor with the
+/// edited draft intact, shows `words::empty_kept()` as the helper, and does not duplicate the note.
+#[gpui::test]
+fn empty_answer_edit_reopens_editor_with_draft_and_no_duplicate_note(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, works())];
+        let mut turns = two_exchanges();
+        turns[0].attachments.push(Attached {
+            name: "notes.txt".into(),
+            kind: "text".into(),
+            body: "kept content".into(),
+            bytes: 12,
+        });
+        *fake.turns.lock().unwrap() = turns;
+    });
+
+    hover(vcx, "ask-user-turn-0");
+    click(vcx, "ask-user-edit-0");
+    assert!(view.read_with(vcx, |v, _| v.editor_open()));
+    assert!(
+        vcx.debug_bounds("ask-edit-attachments").is_some(),
+        "kept attachment chip must remain visible while editing"
+    );
+    vcx.simulate_input(" updated");
+    vcx.run_until_parked();
+    let edited_draft = view.read_with(vcx, |v, cx| v.editor_text(cx)).unwrap();
+    press(vcx, "enter");
+    assert!(view.read_with(vcx, |v, _| v.streaming));
+
+    changes(
+        &view,
+        vcx,
+        vec![
+            turn_begin(&fake, "c1"),
+            AskStreamEvent::Noted(Noted {
+                words: words::empty_kept(),
+            }),
+            AskStreamEvent::Done(Finished::default()),
+        ],
+        false,
+    );
+
+    assert!(
+        view.read_with(vcx, |v, _| v.editor_open()),
+        "empty-answer Edit must reopen editor with draft intact"
+    );
+    assert_eq!(
+        view.read_with(vcx, |v, cx| v.editor_text(cx)).as_deref(),
+        Some(edited_draft.as_str())
+    );
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.editor_helper()),
+        Some(words::empty_kept())
+    );
+    assert!(
+        !view
+            .read_with(vcx, |v, _| v.turn_notes().to_vec())
+            .contains(&words::empty_kept()),
+        "kept note must not duplicate under the bottom turn when shown in the editor"
+    );
+    assert_eq!(view.read_with(vcx, |v, _| v.turns.len()), 4);
+}
+
+/// A preserved editor draft only restores when conversation, `from_last`, and original text all match.
+#[gpui::test]
+fn editor_draft_only_restores_when_original_message_matches(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, works())];
+        *fake.turns.lock().unwrap() = two_exchanges();
+    });
+
+    // Open Edit on U1 (from_last = 1), type a draft, then send U3 from the composer.
+    hover(vcx, "ask-user-turn-0");
+    click(vcx, "ask-user-edit-0");
+    vcx.simulate_input(" stale draft");
+    vcx.run_until_parked();
+    compose(&view, vcx, "third question");
+    press(vcx, "enter");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.editor_draft().map(str::to_string)).as_deref(),
+        Some("first question stale draft")
+    );
+    changes(
+        &view,
+        vcx,
+        vec![
+            turn_begin(&fake, "c1"),
+            AskStreamEvent::Said("third answer".into()),
+            AskStreamEvent::Done(Finished::default()),
+        ],
+        false,
+    );
+
+    // Build [U1, A1, U2, A2, U3, A3] so U2 now has from_last = 1.
+    let mut three_exchanges = two_exchanges();
+    three_exchanges.push(Turn {
+        role: "user".into(),
+        text: "third question".into(),
+        attachments: Vec::new(),
+        parts: Vec::new(),
+    });
+    three_exchanges.push(Turn {
+        role: "assistant".into(),
+        text: "third answer".into(),
+        attachments: Vec::new(),
+        parts: Vec::new(),
+    });
+    *fake.turns.lock().unwrap() = three_exchanges.clone();
+    vcx.update(|_, cx| view.update(cx, |v, cx| { v.turns = three_exchanges; cx.notify(); }));
+    drawn(vcx);
+
+    // Opening Edit on U2 (turn index 2, from_last = 1) must NOT inherit U1's draft.
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.edit_message(2, window, cx)));
+    vcx.run_until_parked();
+    drawn(vcx);
+    assert_eq!(
+        view.read_with(vcx, |v, cx| v.editor_text(cx)).as_deref(),
+        Some("second question"),
+        "U2 must open with its own text, not U1's preserved draft"
+    );
+}
+
+/// Clicking a model row in the picker restores focus to the prior owner (not unconditionally composer).
+#[gpui::test]
+fn clicking_model_row_in_picker_restores_prior_focus_owner(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(cx, |fake| {
+        one_open_chat(fake, works());
+        *fake.choices.lock().unwrap() = three();
+    });
+
+    press(vcx, "up");
+    assert!(vcx.update(|window, cx| view.read(cx).editor_focused(window, cx)));
+
+    press(vcx, "ctrl-m");
+    assert!(picker_open(&view, vcx));
+    click(vcx, "ask-picker-row-2");
+    assert!(!picker_open(&view, vcx));
+    assert!(
+        vcx.update(|window, cx| view.read(cx).editor_focused(window, cx)),
+        "clicking a model row must restore focus to the open editor"
+    );
+}
+
+/// Each row's More button records its own bounds, anchors its menu inside the sidebar width, and
+/// clicking More after right-click closes the menu cleanly instead of reopening.
+#[gpui::test]
+fn more_button_anchors_each_row_inside_sidebar_and_closes_after_right_click(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, _) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![
+            chat("c1", 10, true, works()),
+            chat("c2", 20, false, works()),
+        ];
+        *fake.turns.lock().unwrap() = spoken();
+    });
+
+    hover(vcx, "ask-conv-c2");
+    pressed_down(vcx, "ask-more-c2");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.row_menu_conversation().map(str::to_string)),
+        Some("c2".into())
+    );
+    let menu_c2 = vcx.debug_bounds("ask-row-menu").expect("row 2 menu drawn");
+
+    hover(vcx, "ask-conv-c1");
+    pressed_down(vcx, "ask-more-c1");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.row_menu_conversation().map(str::to_string)),
+        Some("c1".into())
+    );
+    let menu_c1 = vcx.debug_bounds("ask-row-menu").expect("row 1 menu drawn");
+    let sidebar = vcx.debug_bounds("ask-sidebar").expect("sidebar drawn");
+    assert!(
+        menu_c1.top() < menu_c2.top(),
+        "row 1's menu must anchor higher than row 2's menu: {menu_c1:?} vs {menu_c2:?}"
+    );
+    assert!(
+        menu_c1.left() >= sidebar.left() && menu_c1.right() <= sidebar.right(),
+        "row menu must stay inside sidebar width: {menu_c1:?} in {sidebar:?}"
+    );
+
+    press(vcx, "escape");
+    assert!(!view.read_with(vcx, |v, _| v.row_menu_open()));
+
+    // Right-clicking row 1 then pressing row 1's More closes instead of reopening.
+    right_click(vcx, "ask-conv-c1");
+    assert!(view.read_with(vcx, |v, _| v.row_menu_open()));
+    pressed_down(vcx, "ask-more-c1");
+    assert!(
+        !view.read_with(vcx, |v, _| v.row_menu_open()),
+        "pressing More after right-click must close the menu cleanly"
+    );
+}
+
+/// Clicking `#ask-sidebar-btn` closes an open row menu and saves an active rename, matching Ctrl+B.
+#[gpui::test]
+fn sidebar_toggle_button_closes_row_menu_and_saves_rename_like_ctrl_b(cx: &mut TestAppContext) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        let mut c1 = chat("c1", 10, true, works());
+        c1.title = "Alpha".into();
+        let mut c2 = chat("c2", 20, false, works());
+        c2.title = "Beta".into();
+        *fake.conversations.lock().unwrap() = vec![c1, c2];
+        *fake.turns.lock().unwrap() = spoken();
+    });
+
+    press(vcx, "menu");
+    assert!(view.read_with(vcx, |v, _| v.row_menu_open()));
+    click(vcx, "ask-sidebar-btn");
+    assert!(!view.read_with(vcx, |v, _| v.sidebar_open));
+    assert!(!view.read_with(vcx, |v, _| v.row_menu_open()));
+
+    click(vcx, "ask-sidebar-btn");
+    assert!(view.read_with(vcx, |v, _| v.sidebar_open));
+    press(vcx, "f2");
+    assert!(view.read_with(vcx, |v, _| v.rename_open()));
+    vcx.simulate_input("Saved by toggle");
+    vcx.run_until_parked();
+    click(vcx, "ask-sidebar-btn");
+
+    assert!(!view.read_with(vcx, |v, _| v.sidebar_open));
+    assert!(!view.read_with(vcx, |v, _| v.rename_open()));
+    assert!(composer_focused(&view, vcx));
+    assert!(fake
+        .calls()
+        .contains(&AskCall::Rename("c1".into(), "Saved by toggle".into())));
+}
+
+/// Down in the picker while Manage keys has focus returns focus to the list so Enter picks the
+/// highlighted model, and opening the picker mid-turn only sets wait-to-switch on a model pick.
+#[gpui::test]
+fn picker_down_from_manage_returns_focus_to_list_and_mid_turn_open_waits_only_on_pick(
+    cx: &mut TestAppContext,
+) {
+    let (view, vcx, fake) = open(cx, |fake| {
+        one_open_chat(fake, works());
+        *fake.choices.lock().unwrap() = three();
+    });
+
+    press(vcx, "ctrl-m");
+    press(vcx, "tab");
+    assert_eq!(
+        vcx.update(|window, cx| view.read(cx).picker_stop(window)),
+        Some("manage")
+    );
+    press(vcx, "down");
+    assert_eq!(
+        vcx.update(|window, cx| view.read(cx).picker_stop(window)),
+        Some("list")
+    );
+    assert_eq!(highlighted(&view, vcx).as_deref(), Some("m-c"));
+    press(vcx, "enter");
+    assert!(!picker_open(&view, vcx));
+    assert!(fake.calls().contains(&AskCall::Switch(
+        Some("c1".into()),
+        "google".into(),
+        "m-c".into()
+    )));
+    assert!(!fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, AskCall::OpenSettings(_))));
+
+    // Mid-turn: opening picker alone must not set wait_to_switch until a model pick is attempted.
+    compose(&view, vcx, "mid turn");
+    press(vcx, "enter");
+    assert!(view.read_with(vcx, |v, _| v.streaming));
+    press(vcx, "ctrl-m");
+    assert_ne!(
+        view.read_with(vcx, |v, _| v.composer_says()),
+        words::wait_to_switch()
+    );
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.picker_footer()),
+        Some(words::footer_this_chat())
+    );
+    press(vcx, "enter");
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.composer_says()),
+        words::wait_to_switch()
+    );
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.picker_footer()),
+        Some(words::wait_to_switch())
+    );
+}
+
+/// Again is hidden when the last turn is a user message (`[U1, A1, U2]`) or when the chat is blocked.
+#[gpui::test]
+fn again_action_hidden_when_last_turn_is_user_or_chat_is_blocked(cx: &mut TestAppContext) {
+    let (view, vcx, _) = open(cx, |fake| {
+        *fake.conversations.lock().unwrap() = vec![chat("c1", 10, true, works())];
+        *fake.turns.lock().unwrap() = vec![
+            Turn {
+                role: "user".into(),
+                text: "u1".into(),
+                attachments: Vec::new(),
+                parts: Vec::new(),
+            },
+            Turn {
+                role: "assistant".into(),
+                text: "a1".into(),
+                attachments: Vec::new(),
+                parts: Vec::new(),
+            },
+            Turn {
+                role: "user".into(),
+                text: "u2".into(),
+                attachments: Vec::new(),
+                parts: Vec::new(),
+            },
+        ];
+    });
+    hover(vcx, "ask-turn-1");
+    assert_eq!(view.read_with(vcx, |v, _| v.hovered_turn()), Some(1));
+    assert!(vcx.debug_bounds("ask-turn-copy-1").is_some());
+    assert!(
+        vcx.debug_bounds("ask-turn-again-1").is_none(),
+        "Again must not show when a user message follows the last assistant turn"
+    );
+
+    let (blocked_view, blocked_vcx, _) = open(cx, |fake| {
+        blocked_chat(fake);
+        *fake.turns.lock().unwrap() = spoken();
+    });
+    hover(blocked_vcx, "ask-turn-1");
+    assert_eq!(blocked_view.read_with(blocked_vcx, |v, _| v.hovered_turn()), Some(1));
+    assert!(blocked_vcx.debug_bounds("ask-turn-copy-1").is_some());
+    assert!(
+        blocked_vcx.debug_bounds("ask-turn-again-1").is_none(),
+        "Again must not show on a blocked chat"
+    );
 }

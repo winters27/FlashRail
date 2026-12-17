@@ -27,10 +27,12 @@ const ATT_PAD_Y: f32 = 2.0;
 const ATT_RADIUS: f32 = 4.0;
 const ATT_TEXT: f32 = 10.5;
 const ATT_GAP: f32 = 5.0;
-const ACTION_ROW_HEIGHT: f32 = 24.0;
-const ACTION_ROW_GAP: f32 = 4.0;
+const ACTION_ROW_HEIGHT: f32 = 20.0;
+const ACTION_ROW_GAP: f32 = 2.0;
 const EDITOR_BTN_HEIGHT: f32 = 26.0;
 const EDITOR_BTN_PAD: f32 = 10.0;
+const EDITOR_CANCEL_PAD: f32 = 8.0;
+const EDITOR_FOOTER_GAP: f32 = 12.0;
 const EDITOR_BTN_RADIUS: f32 = 6.0;
 const EDITOR_BTN_TEXT: f32 = 12.0;
 const HELPER_TEXT: f32 = 11.5;
@@ -59,6 +61,14 @@ pub(super) struct ReopenEditor {
     pub(super) error: Option<String>,
     pub(super) dropped_attachments: Vec<String>,
     pub(super) replaces_many: bool,
+}
+
+/// Preserved draft text saved when a turn starting closed an open editor.
+pub(super) struct EditorDraft {
+    pub(super) conversation: String,
+    pub(super) from_last: usize,
+    pub(super) expected: String,
+    pub(super) text: String,
 }
 
 /// Counts how many user turns follow `turn_idx` (`0` is the last user message).
@@ -121,7 +131,7 @@ impl AskView {
 
     /// Draft text preserved when a turn starting closed the editor.
     pub fn editor_draft(&self) -> Option<&str> {
-        self.editor_draft.as_ref().map(|(_, _, text)| text.as_str())
+        self.editor_draft.as_ref().map(|d| d.text.as_str())
     }
 
     /// Opens the in-place editor on user message `turn_idx`.
@@ -145,8 +155,12 @@ impl AskView {
         let initial = self
             .editor_draft
             .as_ref()
-            .filter(|(c, fl, _)| *c == conversation && *fl == from_last)
-            .map(|(_, _, text)| text.clone())
+            .filter(|d| {
+                d.conversation == conversation
+                    && d.from_last == from_last
+                    && d.expected == expected
+            })
+            .map(|d| d.text.clone())
             .unwrap_or_else(|| expected.clone());
         let dropped_attachments: Vec<String> = turn
             .attachments
@@ -253,8 +267,13 @@ impl AskView {
     /// Closes the editor when a turn starts anywhere, preserving its draft text.
     pub(super) fn close_editor_keeping_draft(&mut self, cx: &App) {
         if let Some(ed) = self.editor.take() {
-            let draft = ed.state.read(cx).value().to_string();
-            self.editor_draft = Some((ed.conversation, ed.from_last, draft));
+            let text = ed.state.read(cx).value().to_string();
+            self.editor_draft = Some(EditorDraft {
+                conversation: ed.conversation,
+                from_last: ed.from_last,
+                expected: ed.expected,
+                text,
+            });
             self.editor_bounds.set(None);
         }
     }
@@ -317,7 +336,7 @@ impl AskView {
         let mods = &event.keystroke.modifiers;
         let plain = !mods.shift && !mods.control && !mods.alt && !mods.platform;
         match key {
-            "enter" if plain => {
+            "enter" if !mods.shift && !mods.alt => {
                 self.send_editor(window, cx);
                 true
             }
@@ -413,7 +432,7 @@ impl AskView {
             if from_last == Some(ed.from_last)
                 && self.shown_chat.as_deref() == Some(ed.conversation.as_str())
             {
-                return self.render_editor_box(ed, cx);
+                return self.render_editor_box(ed, turn, cx);
             }
         }
         let t = self.tokens;
@@ -549,20 +568,32 @@ impl AskView {
             .into_any_element()
     }
 
-    fn render_editor_box(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
+    fn render_editor_box(
+        &self,
+        editor: &Editor,
+        turn: &Turn,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.tokens;
+        let colours = theme::colours_of(&self.look);
         let cancel_hovered = self.is_hovered("ask-edit-cancel");
         let send_hovered = self.is_hovered("ask-edit-send");
         let can_send = !editor.state.read(cx).value().trim().is_empty();
         let helper = self.editor_helper();
         let is_error = editor.error.is_some();
         let dropped = self.editor_dropped_attachments();
+        let kept_attachments: Vec<&Attached> = turn
+            .attachments
+            .iter()
+            .filter(|a| !a.body.is_empty())
+            .collect();
 
         div()
             .id("ask-edit-box")
             .debug_selector(|| "ask-edit-box".to_string())
             .relative()
             .w_full()
+            .pb(px(ACTION_ROW_GAP))
             .flex()
             .justify_end()
             .child(
@@ -575,11 +606,30 @@ impl AskView {
                     .rounded(px(BUBBLE_RADIUS))
                     .bg(t.section_bg)
                     .border_1()
-                    .border_color(t.section_border)
+                    .border_color(colours.card.focus)
                     .flex()
                     .flex_col()
                     .gap(px(BUBBLE_GAP))
                     .child(noted(self.editor_bounds.clone()))
+                    .when(!kept_attachments.is_empty(), |box_el| {
+                        box_el.child(
+                            div()
+                                .debug_selector(|| "ask-edit-attachments".to_string())
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(ATT_GAP))
+                                .children(kept_attachments.into_iter().map(|a| {
+                                    div()
+                                        .px(px(ATT_PAD_X))
+                                        .py(px(ATT_PAD_Y))
+                                        .rounded(px(ATT_RADIUS))
+                                        .bg(t.control_bg)
+                                        .text_size(px(ATT_TEXT))
+                                        .text_color(t.text_muted)
+                                        .child(a.name.clone())
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .w_full()
@@ -600,103 +650,126 @@ impl AskView {
                                 .children(dropped.into_iter().map(|line| div().child(line))),
                         )
                     })
-                    .when_some(helper, |box_el, line| {
-                        box_el.child(
-                            div()
-                                .debug_selector(|| "ask-edit-helper".to_string())
-                                .text_size(px(HELPER_TEXT))
-                                .line_height(px(HELPER_LINE))
-                                .text_color(if is_error {
-                                    t.danger_text
-                                } else {
-                                    t.text_muted
-                                })
-                                .child(line),
-                        )
-                    })
                     .child(
                         div()
+                            .w_full()
                             .flex()
                             .items_center()
-                            .justify_end()
-                            .gap(px(BUBBLE_GAP))
+                            .justify_between()
+                            .gap(px(EDITOR_FOOTER_GAP))
                             .child(
                                 div()
-                                    .id("ask-edit-cancel")
-                                    .debug_selector(|| "ask-edit-cancel".to_string())
-                                    .role(Role::Button)
-                                    .aria_label("Cancel")
-                                    .h(px(EDITOR_BTN_HEIGHT))
-                                    .px(px(EDITOR_BTN_PAD))
-                                    .rounded(px(EDITOR_BTN_RADIUS))
-                                    .bg(if cancel_hovered {
-                                        theme::fill_2(t.light)
-                                    } else {
-                                        gpui_kit::transparent_black()
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(EDITOR_BTN_TEXT))
-                                    .text_color(if cancel_hovered {
-                                        t.text_primary
-                                    } else {
-                                        t.text_secondary
-                                    })
-                                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                                        guard("ask edit cancel hover", || {
-                                            view.set_hovered(
-                                                SharedString::from("ask-edit-cancel"),
-                                                *over,
-                                                cx,
-                                            );
-                                        })
-                                    }))
-                                    .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                                        guard("ask edit cancel", || {
-                                            view.cancel_editor(window, cx)
-                                        })
-                                    }))
-                                    .child("Cancel"),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when_some(helper, |slot, line| {
+                                        slot.child(
+                                            div()
+                                                .debug_selector(|| "ask-edit-helper".to_string())
+                                                .text_size(px(HELPER_TEXT))
+                                                .line_height(px(HELPER_LINE))
+                                                .text_color(if is_error {
+                                                    t.danger_text
+                                                } else {
+                                                    t.text_muted
+                                                })
+                                                .child(line),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
-                                    .id("ask-edit-send")
-                                    .debug_selector(|| "ask-edit-send".to_string())
-                                    .role(Role::Button)
-                                    .aria_label("Send")
-                                    .h(px(EDITOR_BTN_HEIGHT))
-                                    .px(px(EDITOR_BTN_PAD))
-                                    .rounded(px(EDITOR_BTN_RADIUS))
-                                    .bg(if can_send {
-                                        t.accent
-                                    } else {
-                                        theme::fill_2(t.light)
-                                    })
-                                    .opacity(if can_send && send_hovered { 0.9 } else { 1.0 })
-                                    .when(can_send, |btn| btn.cursor_pointer())
+                                    .flex_none()
                                     .flex()
                                     .items_center()
-                                    .text_size(px(EDITOR_BTN_TEXT))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if can_send {
-                                        t.accent_text
-                                    } else {
-                                        t.text_muted
-                                    })
-                                    .on_hover(cx.listener(|view, over: &bool, _, cx| {
-                                        guard("ask edit send hover", || {
-                                            view.set_hovered(
-                                                SharedString::from("ask-edit-send"),
-                                                *over,
-                                                cx,
-                                            );
-                                        })
-                                    }))
-                                    .on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
-                                        guard("ask edit send", || view.send_editor(window, cx))
-                                    }))
-                                    .child("Send"),
+                                    .gap(px(BUBBLE_GAP))
+                                    .child(
+                                        div()
+                                            .id("ask-edit-cancel")
+                                            .debug_selector(|| "ask-edit-cancel".to_string())
+                                            .role(Role::Button)
+                                            .aria_label("Cancel")
+                                            .h(px(EDITOR_BTN_HEIGHT))
+                                            .px(px(EDITOR_CANCEL_PAD))
+                                            .rounded(px(EDITOR_BTN_RADIUS))
+                                            .bg(if cancel_hovered {
+                                                theme::fill_2(t.light)
+                                            } else {
+                                                theme::fill_1(t.light)
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(EDITOR_BTN_TEXT))
+                                            .text_color(if cancel_hovered {
+                                                t.text_primary
+                                            } else {
+                                                t.text_secondary
+                                            })
+                                            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                                                guard("ask edit cancel hover", || {
+                                                    view.set_hovered(
+                                                        SharedString::from("ask-edit-cancel"),
+                                                        *over,
+                                                        cx,
+                                                    );
+                                                })
+                                            }))
+                                            .on_click(cx.listener(
+                                                |view, _: &ClickEvent, window, cx| {
+                                                    guard("ask edit cancel", || {
+                                                        view.cancel_editor(window, cx)
+                                                    })
+                                                },
+                                            ))
+                                            .child("Cancel"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("ask-edit-send")
+                                            .debug_selector(|| "ask-edit-send".to_string())
+                                            .role(Role::Button)
+                                            .aria_label("Send")
+                                            .h(px(EDITOR_BTN_HEIGHT))
+                                            .px(px(EDITOR_BTN_PAD))
+                                            .rounded(px(EDITOR_BTN_RADIUS))
+                                            .bg(if can_send {
+                                                t.accent
+                                            } else {
+                                                theme::fill_2(t.light)
+                                            })
+                                            .opacity(if can_send && send_hovered {
+                                                0.9
+                                            } else {
+                                                1.0
+                                            })
+                                            .when(can_send, |btn| btn.cursor_pointer())
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(EDITOR_BTN_TEXT))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if can_send {
+                                                t.accent_text
+                                            } else {
+                                                t.text_muted
+                                            })
+                                            .on_hover(cx.listener(|view, over: &bool, _, cx| {
+                                                guard("ask edit send hover", || {
+                                                    view.set_hovered(
+                                                        SharedString::from("ask-edit-send"),
+                                                        *over,
+                                                        cx,
+                                                    );
+                                                })
+                                            }))
+                                            .on_click(cx.listener(
+                                                |view, _: &ClickEvent, window, cx| {
+                                                    guard("ask edit send", || {
+                                                        view.send_editor(window, cx)
+                                                    })
+                                                },
+                                            ))
+                                            .child("Send"),
+                                    ),
                             ),
                     ),
             )

@@ -15,6 +15,9 @@ const ACTION_GAP: f32 = 4.0;
 const ACTION_TEXT: f32 = 11.0;
 const NOTE_TEXT: f32 = 12.0;
 const NOTE_LINE: f32 = 18.0;
+const NOTE_GAP: f32 = 6.0;
+const NOTE_GLYPH: f32 = 12.0;
+const NOTE_GLYPH_PAD_TOP: f32 = 3.0;
 const THOUGHT_TEXT: f32 = 12.0;
 const THOUGHT_PIP: f32 = 4.0;
 const THOUGHT_GAP: f32 = 8.0;
@@ -60,15 +63,33 @@ pub fn quiet_action(
 }
 
 /// A muted sentence shown beneath an answer, such as an effort fallback or stop reason.
-pub fn note_line(idx: usize, words: &str, t: &SettingsTokens) -> AnyElement {
+pub fn note_line(
+    idx: usize,
+    words: &str,
+    t: &SettingsTokens,
+    icons: &mut crate::ui::icons::Icons,
+) -> AnyElement {
+    let glyph = crate::ui::extension::icon::render_phosphor_mark(
+        "info",
+        NOTE_GLYPH,
+        t.text_muted,
+        t.light,
+        icons,
+    );
     div()
         .id(("ask-turn-note", idx))
         .debug_selector(move || format!("ask-turn-note-{idx}"))
         .w_full()
+        .flex()
+        .items_start()
+        .gap(px(NOTE_GAP))
         .text_size(px(NOTE_TEXT))
         .line_height(px(NOTE_LINE))
         .text_color(t.text_muted)
-        .child(words.to_string())
+        .when_some(glyph, |row, mark| {
+            row.child(div().flex_none().pt(px(NOTE_GLYPH_PAD_TOP)).child(mark))
+        })
+        .child(div().flex_1().min_w_0().child(words.to_string()))
         .into_any_element()
 }
 

@@ -10,13 +10,14 @@ use flashrail_core::ai::catalog::{
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    anchored, deferred, div, point, prelude::*, px, Anchor, AnyElement, Bounds, ClickEvent,
-    Context, Entity, FocusHandle, Focusable, FontWeight, KeystrokeEvent, MouseDownEvent, Pixels,
-    Role, ScrollHandle, SharedString, Subscription, Window,
+    anchored, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px, Anchor,
+    AnyElement, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
+    KeystrokeEvent, MouseDownEvent, Pixels, Role, ScrollHandle, SharedString, Subscription, Window,
 };
 
 use super::AskView;
 use crate::ui::guard::{guard, polled};
+use crate::ui::settings::tokens::CONTROL_RADIUS;
 use crate::ui::theme;
 
 const WIDTH: f32 = 340.0;
@@ -42,16 +43,20 @@ const DEFAULT_MARK: &str = "Default";
 const RECENT: &str = "Recent";
 const LOADING: &str = "Loading\u{2026}";
 const SEARCH_PLACEHOLDER: &str = "Search models";
+const LIST_FADE_HEIGHT: f32 = 14.0;
+const LIST_PAD_BOTTOM: f32 = 10.0;
 const BAND_TITLE: &str = "Effort";
 const BAND_HEAD_HEIGHT: f32 = 22.0;
 const BAND_LEVEL_HEIGHT: f32 = 24.0;
-const BAND_LEVEL_PAD: f32 = 8.0;
-const BAND_LEVEL_GAP: f32 = 4.0;
+const BAND_LEVEL_PAD: f32 = 6.0;
+const BAND_TRACK_PAD: f32 = 2.0;
 const BAND_GAP: f32 = 4.0;
 const BAND_PAD_Y: f32 = 8.0;
 const BAND_LINE: f32 = 14.0;
+const BAND_TEXT_GAP: f32 = 2.0;
+const BAND_TEXT_BOX: f32 = 44.0;
+const BAND_TEXT_BOX_COMPACT: f32 = 30.0;
 const BAND_MEANING_TWO: f32 = 28.0;
-const BAND_MEANING_ONE: f32 = 14.0;
 const BAND_COMPACT_HEIGHT: f32 = 560.0;
 
 /// One model the picker lists, and the key it belongs to.
@@ -90,6 +95,7 @@ pub(super) struct Picker {
     add_focus: FocusHandle,
     pending_effort: Option<Effort>,
     hovered_effort: Option<Effort>,
+    effort_error: Option<String>,
     wait_model_switch: bool,
     _search: Subscription,
 }
@@ -314,11 +320,13 @@ impl AskView {
         Some(band.none_chosen.clone())
     }
 
-    /// The cost or pending line currently shown in the open picker's effort band.
+    /// The cost, pending or error line currently shown in the open picker's effort band.
     pub fn picker_effort_cost(&self) -> Option<String> {
         let picker = self.picker.as_ref()?;
         let band = picker.band()?;
-        if (self.streaming || self.in_flight_turn) && self.effort_waiting_next_turn {
+        if let Some(err) = &picker.effort_error {
+            Some(err.clone())
+        } else if (self.streaming || self.in_flight_turn) && self.effort_waiting_next_turn {
             Some(words::effort_pending())
         } else {
             Some(band.cost.clone())
@@ -374,9 +382,6 @@ impl AskView {
         if self.embedded || self.asking.is_some() {
             return;
         }
-        if self.in_flight_turn || self.streaming {
-            self.wait_to_switch = true;
-        }
         self.hide_tip(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(SEARCH_PLACEHOLDER));
         let subscription = cx.subscribe_in(
@@ -418,6 +423,7 @@ impl AskView {
             add_focus: cx.focus_handle(),
             pending_effort: None,
             hovered_effort: None,
+            effort_error: None,
             wait_model_switch: false,
             _search: subscription,
         });
@@ -427,12 +433,9 @@ impl AskView {
         cx.notify();
     }
 
-    /// Closes the picker and hands the keyboard back to the composer, its text as it was.
+    /// Closes the picker and hands the keyboard back to what had focus before it opened (or the composer).
     pub(super) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.take().is_some() {
-            self.composer.update(cx, |input, cx| input.focus(window, cx));
-            cx.notify();
-        }
+        self.close_picker_restoring_focus(window, cx);
     }
 
     /// Asks the core again what the open picker offers.
@@ -556,6 +559,13 @@ impl AskView {
             cx.notify();
             return Some(taken);
         }
+        let return_to_list = |picker: &Picker| {
+            if picker.has_search() {
+                picker.search_focus.clone()
+            } else {
+                picker.focus.clone()
+            }
+        };
         let moved = match key {
             "up" | "arrowup" if plain => Some((false, 1)),
             "down" | "arrowdown" if plain => Some((true, 1)),
@@ -564,8 +574,16 @@ impl AskView {
             _ => None,
         };
         let taken = if let Some((down, by)) = moved {
+            let refocus = if on_manage || on_add {
+                self.picker.as_ref().map(&return_to_list)
+            } else {
+                None
+            };
             if let Some(picker) = self.picker.as_mut() {
                 picker.step(down, by);
+            }
+            if let Some(target) = refocus {
+                window.focus(&target, cx);
             }
             true
         } else {
@@ -590,7 +608,11 @@ impl AskView {
                 }
                 _ if searches => false,
                 _ => {
-                    self.type_ahead(event, cx);
+                    if self.type_ahead(event, cx) && (on_manage || on_add) {
+                        if let Some(target) = self.picker.as_ref().map(&return_to_list) {
+                            window.focus(&target, cx);
+                        }
+                    }
                     true
                 }
             }
@@ -613,19 +635,22 @@ impl AskView {
         window.focus(&stops[next], cx);
     }
 
-    fn type_ahead(&mut self, event: &KeystrokeEvent, cx: &mut Context<Self>) {
+    fn type_ahead(&mut self, event: &KeystrokeEvent, cx: &mut Context<Self>) -> bool {
         let mods = &event.keystroke.modifiers;
         if mods.control || mods.alt || mods.platform {
-            return;
+            return false;
         }
         let Some(text) = event.keystroke.key_char.clone() else {
-            return;
+            return false;
         };
         let Some(picker) = self.picker.as_mut() else {
-            return;
+            return false;
         };
-        if text.is_empty() || text.chars().any(char::is_control) || (text == " " && picker.typed.is_empty()) {
-            return;
+        if text.is_empty()
+            || text.chars().any(char::is_control)
+            || (text == " " && picker.typed.is_empty())
+        {
+            return false;
         }
         picker.typed.push_str(&text);
         picker.typed_round = picker.typed_round.wrapping_add(1);
@@ -635,7 +660,9 @@ impl AskView {
             polled("ask picker typed prefix", async move {
                 cx.background_executor().timer(TYPED_RESETS).await;
                 let _ = view.update(cx, |view, _| {
-                    if let Some(picker) = view.picker.as_mut().filter(|picker| picker.typed_round == round) {
+                    if let Some(picker) =
+                        view.picker.as_mut().filter(|picker| picker.typed_round == round)
+                    {
                         picker.typed.clear();
                     }
                 });
@@ -643,6 +670,7 @@ impl AskView {
             .await
         })
         .detach();
+        true
     }
 
     fn step_effort(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -707,6 +735,7 @@ impl AskView {
         let for_default = self.picker.as_ref().is_some_and(|picker| picker.for_default);
         if let Some(picker) = self.picker.as_mut() {
             picker.pending_effort = Some(level);
+            picker.effort_error = None;
         }
         if self.streaming || self.in_flight_turn {
             self.effort_waiting_next_turn = true;
@@ -750,10 +779,19 @@ impl AskView {
         cx: &mut Context<Self>,
     ) {
         match outcome {
-            Ok(list) => self.take_conversations(list),
+            Ok(list) => {
+                self.take_conversations(list);
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.effort_error = None;
+                }
+            }
             Err(why) => {
-                self.error = Some(why);
-                self.error_retryable = false;
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.effort_error = Some(why);
+                } else {
+                    self.error = Some(why);
+                    self.error_retryable = false;
+                }
             }
         }
         if let Some(next) = self.pending_effort.take() {
@@ -858,13 +896,15 @@ impl AskView {
         let Some(picker) = self.picker.take() else {
             return;
         };
+        self.picker_focus_sub = None;
+        let back = self.picker_return_focus.take();
         let inside = picker.focus.contains_focused(window, cx)
             || picker.band_focus.is_focused(window)
             || picker.manage_focus.is_focused(window)
             || picker.add_focus.is_focused(window)
             || picker.search.read(cx).focus_handle(cx).is_focused(window);
         if inside {
-            self.composer.update(cx, |input, cx| input.focus(window, cx));
+            self.restore_focus(back, window, cx);
         }
         cx.notify();
     }
@@ -1003,15 +1043,38 @@ impl AskView {
                     .children(search)
                     .child(
                         div()
-                            .id("ask-picker-list")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&picker.scroll)
-                            .p(px(INSET))
                             .flex()
                             .flex_col()
-                            .children(list),
+                            .child(
+                                div()
+                                    .id("ask-picker-list")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&picker.scroll)
+                                    .pt(px(INSET))
+                                    .px(px(INSET))
+                                    .pb(px(LIST_PAD_BOTTOM))
+                                    .flex()
+                                    .flex_col()
+                                    .children(list),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(LIST_FADE_HEIGHT))
+                                    .bg(linear_gradient(
+                                        180.0,
+                                        linear_color_stop(glass.menu.1.opacity(0.0), 0.0),
+                                        linear_color_stop(glass.menu.1, 1.0),
+                                    )),
+                            ),
                     )
                     .children(effort_band)
                     .child(
@@ -1169,7 +1232,20 @@ impl AskView {
         let band_focused = picker.band_focus.is_focused(window);
         let meaning = self.picker_effort_meaning().unwrap_or_default();
         let cost = self.picker_effort_cost().unwrap_or_default();
+        let has_error = picker.effort_error.is_some();
         let compact = f32::from(window.viewport_size().height) < BAND_COMPACT_HEIGHT;
+        let model_name = if picker.for_default {
+            self.ready.model.clone()
+        } else {
+            self.answerer()
+                .map(|(_, model, _)| model)
+                .unwrap_or_default()
+        };
+        let heading = if model_name.is_empty() {
+            BAND_TITLE.to_string()
+        } else {
+            format!("{BAND_TITLE} \u{b7} {model_name}")
+        };
 
         let make_row = |items: &[(usize, &flashrail_core::ai::catalog::EffortLevel)]| {
             let mut row = div()
@@ -1178,7 +1254,7 @@ impl AskView {
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(px(BAND_LEVEL_GAP));
+                .gap(px(BAND_TRACK_PAD));
             for (idx, item) in items {
                 let level = item.effort;
                 let wire = level.wire();
@@ -1191,12 +1267,13 @@ impl AskView {
                         .debug_selector(move || format!("ask-effort-{wire}"))
                         .role(Role::Button)
                         .aria_label(item.word.clone())
+                        .flex_1()
                         .h(px(BAND_LEVEL_HEIGHT))
                         .px(px(BAND_LEVEL_PAD))
-                        .flex_none()
-                        .rounded(px(ROW_RADIUS))
+                        .rounded(px(CONTROL_RADIUS))
                         .flex()
                         .items_center()
+                        .justify_center()
                         .cursor_pointer()
                         .whitespace_nowrap()
                         .text_size(px(NAME_TEXT))
@@ -1205,16 +1282,18 @@ impl AskView {
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(if selected {
+                        .text_color(if selected || hovered {
                             t.text_primary
                         } else {
                             t.text_secondary
                         })
-                        .when(selected, |pill| pill.bg(colours.selected))
+                        .when(selected, |pill| pill.bg(t.segmented_active_bg))
                         .when(!selected && hovered, |pill| pill.bg(theme::fill_1(t.light)))
                         .border_1()
                         .border_color(if selected && band_focused {
                             colours.card.focus
+                        } else if selected && t.segmented_active_border.a > 0.0 {
+                            t.segmented_active_border
                         } else {
                             gpui_kit::transparent_black()
                         })
@@ -1270,35 +1349,65 @@ impl AskView {
                         .text_size(px(SMALL_TEXT))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.text_muted)
-                        .child(BAND_TITLE),
+                        .child(div().min_w_0().truncate().child(heading)),
                 )
-                .child(div().flex().flex_col().gap(px(BAND_GAP)).children(rows))
                 .child(
                     div()
-                        .debug_selector(|| "ask-effort-meaning".to_string())
-                        .h(px(if compact {
-                            BAND_MEANING_ONE
+                        .w_full()
+                        .p(px(BAND_TRACK_PAD))
+                        .rounded(px(ROW_RADIUS))
+                        .bg(t.segmented_track)
+                        .border_1()
+                        .border_color(if band_focused && shown.is_none() {
+                            colours.card.focus
                         } else {
-                            BAND_MEANING_TWO
+                            t.control_border
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap(px(BAND_TRACK_PAD))
+                        .children(rows),
+                )
+                .child(
+                    div()
+                        .h(px(if compact {
+                            BAND_TEXT_BOX_COMPACT
+                        } else {
+                            BAND_TEXT_BOX
                         }))
                         .flex_none()
                         .overflow_hidden()
-                        .when(compact, |el| el.truncate())
-                        .text_size(px(SMALL_TEXT))
-                        .line_height(px(BAND_LINE))
-                        .text_color(t.text_secondary)
-                        .child(meaning),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "ask-effort-cost".to_string())
-                        .h(px(BAND_LINE))
-                        .flex_none()
-                        .truncate()
-                        .text_size(px(SMALL_TEXT))
-                        .line_height(px(BAND_LINE))
-                        .text_color(t.text_muted)
-                        .child(cost),
+                        .flex()
+                        .flex_col()
+                        .gap(px(BAND_TEXT_GAP))
+                        .child(
+                            div()
+                                .debug_selector(|| "ask-effort-meaning".to_string())
+                                .w_full()
+                                .when(!compact, |el| el.max_h(px(BAND_MEANING_TWO)))
+                                .overflow_hidden()
+                                .when(compact, |el| el.truncate())
+                                .text_size(px(SMALL_TEXT))
+                                .line_height(px(BAND_LINE))
+                                .text_color(t.text_secondary)
+                                .child(meaning),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "ask-effort-cost".to_string())
+                                .w_full()
+                                .h(px(BAND_LINE))
+                                .flex_none()
+                                .truncate()
+                                .text_size(px(SMALL_TEXT))
+                                .line_height(px(BAND_LINE))
+                                .text_color(if has_error {
+                                    t.danger_text
+                                } else {
+                                    t.text_muted
+                                })
+                                .child(cost),
+                        ),
                 )
                 .into_any_element(),
         )

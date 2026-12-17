@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flashrail_core::ai::approval::{AiAsking, Asking};
+use flashrail_core::ai::catalog::effort::Effort;
 use flashrail_core::ai::catalog::offers::{self, OfferInputs};
 use flashrail_core::ai::catalog::{
-    plans, words, Access, Choice, ChoiceGroup, Choices, Fix, FixAction, Group, Health, KeyFacts,
-    ListedModel, Listing, ModelOffer, PlanChoice, Service, Standing, Tone, Verdict, Who,
-    SETTINGS_KEYS,
+    plans, words, Access, Choice, ChoiceGroup, Choices, EffortBand, EffortLevel, Fix, FixAction,
+    Group, Health, KeyFacts, ListedModel, Listing, ModelOffer, Plan, PlanChoice, Service,
+    Standing, Tone, Verdict, Who, SETTINGS_KEYS,
 };
 use flashrail_core::ai::chat::{
     AiDone, AiSaid, AiUsed, AiUsing, Finished, Spent, Step, Summary, Turn, Used,
@@ -699,6 +700,70 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     });
                 });
 
+                // 07p: Model picker with Effort band (Low..Max on free plan, D-B7 fit proof)
+                *ask_task.choices.lock().unwrap_or_else(|p| p.into_inner()) = shot_effort_choices();
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        let mut ready = shot_ready();
+                        ready.effort = words::effort_word(Effort::High);
+                        v.ready = ready;
+                        v.conversations = pinned_effort_rows("c1");
+                        v.shown_chat = Some("c1".into());
+                        v.turns = silent_thought_turns();
+                        v.turn_notes = vec![words::effort_refused("Gemini 3.8 Flash", "Max", false)];
+                        v.toggle_picker(false, window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+                record(a_hwnd, "07p_ask_picker_effort_band_dark");
+
+                // 07q: Pinned group + row menu open + silent-thought & refusal note + chip with effort
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.toggle_picker(false, window, cx);
+                        v.open_row_menu("c1".into(), None, None, false, window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        if let Some(opener) = v.row_more_bounds("c1") {
+                            v.open_row_menu("c1".into(), Some(opener), None, false, window, cx);
+                        }
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                record(a_hwnd, "07q_ask_row_menu_pinned_dark");
+
+                // 07r: Inline editor open on an earlier message with replacement helper line
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.turns = multi_turn_for_edit();
+                        v.turn_notes.clear();
+                        v.edit_message(0, window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(400))
+                    .await;
+                record(a_hwnd, "07r_ask_edit_inline_dark");
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        v.conversations = health_rows("c1");
+                        v.shown_chat = Some("c1".into());
+                        v.turns = sample_turns();
+                        v.turn_notes.clear();
+                        v.will_close(window, cx);
+                        cx.notify();
+                    });
+                });
+
                 // 08: AI Chat Approval Card (Frost Light)
                 let shown_light = flashrail_core::summon::apply_backdrop(
                     a_hwnd,
@@ -742,6 +807,24 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
                     .timer(Duration::from_millis(400))
                     .await;
                 record(a_hwnd, "07l_ask_banner_light");
+
+                // 07s: Effort band (Low..Max, free plan) in Frost Light
+                *ask_task.choices.lock().unwrap_or_else(|p| p.into_inner()) = shot_effort_choices();
+                let _ = a_win.update(cx, |_, window, cx| {
+                    a_view.update(cx, |v: &mut AskView, cx| {
+                        let mut ready = shot_ready();
+                        ready.effort = words::effort_word(Effort::High);
+                        v.ready = ready;
+                        v.conversations = pinned_effort_rows("c1");
+                        v.shown_chat = Some("c1".into());
+                        v.turns = silent_thought_turns();
+                        v.toggle_picker(false, window, cx);
+                    });
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+                record(a_hwnd, "07s_ask_picker_effort_light");
 
                 let _ = a_win.update(cx, |_, window, cx| {
                     a_view.update(cx, |v: &mut AskView, cx| v.will_close(window, cx));
@@ -1257,6 +1340,104 @@ fn shot_empty_choices() -> Choices {
         empty: Some(words::nothing_pickable()),
         effort: None,
     }
+}
+
+/// Picker with a five-level Low..Max Effort band on Google's free plan (D-B7 fit proof).
+fn shot_effort_choices() -> Choices {
+    let mut choices = shot_choices(false);
+    let levels = [
+        Effort::Low,
+        Effort::Medium,
+        Effort::High,
+        Effort::ExtraHigh,
+        Effort::Max,
+    ];
+    choices.effort = Some(EffortBand {
+        levels: levels
+            .iter()
+            .map(|level| EffortLevel {
+                effort: *level,
+                word: words::effort_word(*level),
+                meaning: if *level == Effort::Medium {
+                    format!("{}{}", words::usual_prefix(), words::effort_meaning(*level))
+                } else {
+                    words::effort_meaning(*level)
+                },
+            })
+            .collect(),
+        shown: Some(Effort::High),
+        usual: Some(Effort::Medium),
+        cost: words::effort_cost(
+            Access::Free {
+                per_day: None,
+                scope: flashrail_core::ai::catalog::FreeScope::Model,
+            },
+            Plan::Free {
+                since: 1_788_201_736,
+                source: flashrail_core::ai::catalog::PlanSource::Said,
+            },
+            false,
+        )
+        .to_string(),
+        none_chosen: words::effort_none_chosen(Service::Google.short()),
+    });
+    choices
+}
+
+/// Rail rows with one pinned conversation carrying High effort.
+fn pinned_effort_rows(open: &str) -> Vec<Summary> {
+    let mut rows = health_rows(open);
+    if let Some(first) = rows.first_mut() {
+        first.pinned = true;
+        if let Some(who) = first.who.as_mut() {
+            who.effort = words::effort_word(Effort::High);
+        }
+    }
+    rows
+}
+
+/// Transcript with a closed silent-thought line before the answer text.
+fn silent_thought_turns() -> Vec<Turn> {
+    vec![
+        Turn {
+            role: "user".into(),
+            text: "How should we size the model picker's effort band so nothing jumps?".into(),
+            attachments: Vec::new(),
+            parts: Vec::new(),
+        },
+        Turn {
+            role: "assistant".into(),
+            text: "Keep the band fixed between the scrolling list and the footer, reserve two lines for the meaning, and one for the cost.".into(),
+            attachments: Vec::new(),
+            parts: vec![
+                Part::Thinking {
+                    text: String::new(),
+                    ms: Some(2_400),
+                },
+                Part::Text {
+                    text: "Keep the band fixed between the scrolling list and the footer, reserve two lines for the meaning, and one for the cost.".into(),
+                },
+            ],
+        },
+    ]
+}
+
+/// Two-exchange transcript so editing the first question shows the replacement warning line.
+fn multi_turn_for_edit() -> Vec<Turn> {
+    let mut turns = plain_turns();
+    turns.push(Turn {
+        role: "user".into(),
+        text: "Does that work on a high-DPI second monitor too?".into(),
+        attachments: Vec::new(),
+        parts: Vec::new(),
+    });
+    turns.push(Turn {
+        role: "assistant".into(),
+        text: "Yes, DWM returns physical pixels for whichever monitor holds the window.".into(),
+        attachments: Vec::new(),
+        parts: Vec::new(),
+    });
+    turns
 }
 
 /// A short exchange in ordinary sentences, for a conversation shown under its banner.
