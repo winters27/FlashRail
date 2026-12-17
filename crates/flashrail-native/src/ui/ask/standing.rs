@@ -6,7 +6,10 @@
 use std::time::Duration;
 
 use flashrail_core::ai::catalog::recognize::Screened;
-use flashrail_core::ai::catalog::{words, FixAction, Health, KeyButton, KeyCheck, Standing, Verdict};
+use flashrail_core::ai::catalog::{
+    offers, words, FixAction, Health, KeyButton, KeyCheck, Standing, Verdict,
+};
+use flashrail_core::ai::provider::Provider;
 use flashrail_core::launcher::hint;
 use gpui_kit::base::input::Paste;
 use gpui_kit::{
@@ -32,7 +35,9 @@ const TIP_GAP: f32 = 6.0;
 const TIP_LINE_GAP: f32 = 6.0;
 const CHECKING_LONG: Duration = Duration::from_secs(4);
 const VERDICT_HOLDS: Duration = Duration::from_secs(6);
+const REPLACE_ARMED: Duration = Duration::from_secs(4);
 const ADD_THIS_KEY: &str = "Add this key";
+const DONE: &str = "Done";
 const ADD_THESE_KEYS: &str = "Add these keys";
 const STOP_CHECKING: &str = "Stop checking";
 const EDIT_MESSAGE: &str = "Edit message";
@@ -48,6 +53,7 @@ pub enum Press {
     AddKeys,
     StopChecking,
     EditMessage,
+    Done,
     Key(KeyButton),
 }
 
@@ -75,16 +81,47 @@ pub(super) enum Check {
     DoneMany(Vec<KeyCheck>),
 }
 
-/// A message held back because it holds a key, whether that is all it holds, and its check.
+/// A message held back because it holds a key, whether that is all it holds, and its check;
+/// `kept` holds a saved key's banner open for its buttons, `armed` waits for Replace's second
+/// press.
 pub(super) struct Pasted {
     pub(super) screened: Screened,
     pub(super) only_key: bool,
     pub(super) check: Check,
     pub(super) round: u64,
+    pub(super) armed: bool,
+    pub(super) kept: bool,
 }
 
 fn taken(check: &KeyCheck) -> bool {
     check.saved || check.verdict == Verdict::AlreadyAdded
+}
+
+fn keeps_banner(check: &KeyCheck) -> bool {
+    check.saved
+        && check.buttons.iter().any(|button| {
+            matches!(
+                button,
+                KeyButton::UseForNewChats { .. } | KeyButton::ReplaceInstead { .. }
+            )
+        })
+}
+
+fn said(words: String) -> KeyCheck {
+    KeyCheck {
+        words,
+        saved: true,
+        ..KeyCheck::default()
+    }
+}
+
+/// The armed Replace button's rest label, which keeps the button at its rest width.
+pub(super) fn rest_label(button: &BannerButton) -> Option<String> {
+    let Press::Key(key @ KeyButton::ReplaceInstead { .. }) = &button.press else {
+        return None;
+    };
+    let rest = words::key_button(key);
+    (rest != button.label).then_some(rest)
 }
 
 /// A standing as a banner: its sentence and a button per fix, the key glyph when no key is set.
@@ -123,7 +160,66 @@ pub(super) enum TipOn {
 }
 
 impl Pasted {
-    fn banner(&self) -> Banner {
+    fn kept_banner(&self, check: &KeyCheck, open: Option<&str>) -> Banner {
+        let mut buttons = Vec::new();
+        for button in &check.buttons {
+            if let KeyButton::UseForNewChats {
+                provider_id,
+                model,
+                model_name,
+                ..
+            } = button
+            {
+                buttons.push(match open {
+                    Some(chat_model) => {
+                        let (model, label) =
+                            offers::continue_label(&check.offers, chat_model, model, model_name);
+                        BannerButton {
+                            label,
+                            press: Press::Fix(FixAction::Switch {
+                                provider: provider_id.clone(),
+                                model,
+                            }),
+                            enabled: true,
+                        }
+                    }
+                    None => BannerButton {
+                        label: words::key_button(button),
+                        press: Press::Fix(FixAction::SetDefault {
+                            provider: provider_id.clone(),
+                            model: model.clone(),
+                        }),
+                        enabled: true,
+                    },
+                });
+            }
+        }
+        buttons.push(BannerButton {
+            label: DONE.to_string(),
+            press: Press::Done,
+            enabled: true,
+        });
+        for button in &check.buttons {
+            if let KeyButton::ReplaceInstead { old, .. } = button {
+                buttons.push(BannerButton {
+                    label: if self.armed {
+                        words::confirm_replace(old)
+                    } else {
+                        words::key_button(button)
+                    },
+                    press: Press::Key(button.clone()),
+                    enabled: true,
+                });
+            }
+        }
+        Banner {
+            words: check.words.clone(),
+            buttons,
+            glyph: Some(KEY_GLYPH),
+        }
+    }
+
+    fn banner(&self, open: Option<&str>) -> Banner {
         let service = self.screened.service;
         let edit = BannerButton {
             label: EDIT_MESSAGE.to_string(),
@@ -174,6 +270,7 @@ impl Pasted {
                 ],
                 glyph: None,
             },
+            Check::Done(check) if self.kept => self.kept_banner(check, open),
             Check::Done(check) if taken(check) => Banner {
                 words: check.words.clone(),
                 buttons: Vec::new(),
@@ -232,7 +329,13 @@ impl AskView {
             return None;
         }
         if let Some(pasted) = &self.pasted {
-            return Some(pasted.banner());
+            let open = self.open_summary().map(|summary| {
+                summary
+                    .who
+                    .as_ref()
+                    .map_or("", |who| who.model.as_str())
+            });
+            return Some(pasted.banner(open));
         }
         self.banner_standing().map(standing_banner)
     }
@@ -259,7 +362,106 @@ impl AskView {
             only_key,
             check: Check::Idle,
             round: self.key_rounds,
+            armed: false,
+            kept: false,
         });
+    }
+
+    /// Lets go of a kept banner: on resume, on a new chat, and when its key is no longer among
+    /// `providers`.
+    pub(super) fn drop_kept_banner(&mut self, providers: Option<&[Provider]>) {
+        let gone = self.pasted.as_ref().is_some_and(|pasted| {
+            pasted.kept
+                && providers.is_none_or(|providers| match &pasted.check {
+                    Check::Done(check) => check.provider_id.as_ref().is_some_and(|id| {
+                        !providers.iter().any(|provider| &provider.id == id)
+                    }),
+                    _ => false,
+                })
+        });
+        if gone {
+            self.pasted = None;
+        }
+    }
+
+    /// Lets go of an armed Replace, as Escape does; whether one was waiting.
+    pub(super) fn disarm_replace(&mut self) -> bool {
+        match self.pasted.as_mut().filter(|pasted| pasted.armed) {
+            Some(pasted) => {
+                pasted.armed = false;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn arm_replace(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pasted) = self.pasted.as_mut() else {
+            return;
+        };
+        pasted.armed = true;
+        let round = pasted.round;
+        self.replace_armings = self.replace_armings.wrapping_add(1);
+        let arming = self.replace_armings;
+        if let Some(handle) = self.banner_focus.get(at).cloned() {
+            window.focus(&handle, cx);
+        }
+        cx.spawn(async move |view, cx| {
+            polled("ask replace disarm", async move {
+                cx.background_executor().timer(REPLACE_ARMED).await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.replace_armings != arming {
+                        return;
+                    }
+                    if let Some(pasted) = view
+                        .pasted
+                        .as_mut()
+                        .filter(|pasted| pasted.round == round && pasted.armed)
+                    {
+                        pasted.armed = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .await
+        })
+        .detach();
+    }
+
+    fn settle_pasted(&mut self, words: String, cx: &mut Context<Self>) {
+        let Some(pasted) = self.pasted.as_mut() else {
+            return;
+        };
+        pasted.check = Check::Done(said(words));
+        pasted.kept = false;
+        pasted.armed = false;
+        let round = pasted.round;
+        self.hold_verdict(round, cx);
+    }
+
+    fn settle_pasted_after(
+        &mut self,
+        answer: super::brain::Answer<Result<String, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(round) = self.pasted.as_ref().map(|pasted| pasted.round) else {
+            return;
+        };
+        cx.spawn(async move |view, cx| {
+            polled("ask pasted key answer", async move {
+                let answered = answer.await;
+                let _ = view.update(cx, |view, cx| {
+                    if view.pasted.as_ref().is_some_and(|pasted| pasted.round == round) {
+                        view.settle_pasted(answered.unwrap_or_else(|why| why), cx);
+                    }
+                    view.refresh_ready(cx);
+                    view.refresh_conversations(cx);
+                    cx.notify();
+                });
+            })
+            .await
+        })
+        .detach();
     }
 
     fn take_key_out(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,8 +501,32 @@ impl AskView {
             return;
         }
         let opens_picker = button.press == Press::Fix(FixAction::OpenPicker);
+        let kept = self.pasted.as_ref().is_some_and(|pasted| pasted.kept);
+        let mut arms = false;
         let mut select = None;
         match button.press {
+            Press::Fix(FixAction::Switch { provider, model }) if kept => {
+                self.fix_to(provider, model, cx);
+                self.settle_pasted(words::this_chat_uses_this_key(), cx);
+            }
+            Press::Fix(FixAction::SetDefault { provider, model }) if kept => {
+                let answer = self.brain.ai_set_default(provider, model);
+                self.settle_pasted_after(answer, cx);
+            }
+            Press::Key(KeyButton::ReplaceInstead {
+                provider_id,
+                old_id,
+                ..
+            }) if kept => {
+                if self.pasted.as_ref().is_some_and(|pasted| pasted.armed) {
+                    let answer = self.brain.ai_replace_key(provider_id, old_id);
+                    self.settle_pasted_after(answer, cx);
+                } else {
+                    arms = true;
+                    self.arm_replace(at, window, cx);
+                }
+            }
+            Press::Done => self.pasted = None,
             Press::Fix(action) => self.run_fix(action, window, cx),
             Press::AddKey | Press::Key(KeyButton::CheckAgain) => {
                 self.check_pasted(KeyMode::Add, window, cx)
@@ -319,7 +545,7 @@ impl AskView {
                 | KeyButton::ReplaceInstead { .. },
             ) => {}
         }
-        if !opens_picker {
+        if !opens_picker && !arms {
             self.composer.update(cx, |input, cx| input.focus(window, cx));
         }
         if let Some(key) = select {
@@ -492,11 +718,16 @@ impl AskView {
         }
         let key = pasted.screened.key.clone();
         let saved = taken(&check);
+        let kept = keeps_banner(&check);
         pasted.check = Check::Done(check);
+        pasted.kept = kept;
+        pasted.armed = false;
         if saved {
             self.take_key_out(&key, window, cx);
             self.refresh_ready(cx);
-            self.hold_verdict(round, cx);
+            if !kept {
+                self.hold_verdict(round, cx);
+            }
         }
         cx.notify();
     }
@@ -689,8 +920,23 @@ impl AskView {
                     colours.card.focus
                 } else {
                     gpui_kit::transparent_black()
-                })
-                .child(button.label.clone());
+                });
+            element = match rest_label(button) {
+                Some(rest) => element
+                    .relative()
+                    .child(div().invisible().child(rest))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(BUTTON_PAD))
+                            .flex()
+                            .items_center()
+                            .child(button.label.clone()),
+                    ),
+                None => element.child(button.label.clone()),
+            };
             if let Some(handle) = &handle {
                 element = element.track_focus(handle).tab_index(at as isize);
             }

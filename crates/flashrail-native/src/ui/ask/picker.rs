@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use flashrail_core::ai::catalog::{words, Choices, ModelOffer, Surface, SETTINGS_KEYS};
+use flashrail_core::ai::catalog::{
+    words, ChoiceGroup, Choices, ModelOffer, Surface, SETTINGS_KEYS,
+};
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     anchored, deferred, div, point, prelude::*, px, Anchor, AnyElement, Bounds, ClickEvent,
@@ -45,6 +47,7 @@ const SEARCH_PLACEHOLDER: &str = "Search models";
 pub struct PickerRow {
     pub provider_id: String,
     pub offer: ModelOffer,
+    pub key: String,
 }
 
 enum Line {
@@ -53,7 +56,7 @@ enum Line {
         provider_id: Option<String>,
         tail: String,
     },
-    Row(usize),
+    Row(usize, bool),
 }
 
 /// The picker while it is open: what the core offered, the row the keyboard is on and what the
@@ -100,16 +103,29 @@ impl Picker {
             || offer.id.to_lowercase().contains(&needle)
     }
 
+    fn key_matches(&self, group: &ChoiceGroup) -> bool {
+        let needle = self.query.trim().to_lowercase();
+        !needle.is_empty()
+            && ((!group.label.is_empty() && group.label.to_lowercase().contains(&needle))
+                || (!group.tail.is_empty() && group.tail.to_lowercase() == needle))
+    }
+
     fn layout(&self) -> (Vec<PickerRow>, Vec<Line>) {
         let mut rows = Vec::new();
         let mut lines = Vec::new();
         let Some(choices) = &self.choices else {
             return (rows, lines);
         };
+        let found_key = |provider_id: &str| {
+            choices
+                .groups
+                .iter()
+                .any(|group| group.provider_id == provider_id && self.key_matches(group))
+        };
         let recent: Vec<_> = choices
             .recent
             .iter()
-            .filter(|choice| self.matches(&choice.offer))
+            .filter(|choice| self.matches(&choice.offer) || found_key(&choice.provider_id))
             .collect();
         if !recent.is_empty() {
             lines.push(Line::Head {
@@ -118,18 +134,20 @@ impl Picker {
                 tail: String::new(),
             });
             for choice in recent {
-                lines.push(Line::Row(rows.len()));
+                lines.push(Line::Row(rows.len(), true));
                 rows.push(PickerRow {
                     provider_id: choice.provider_id.clone(),
                     offer: choice.offer.clone(),
+                    key: choice.key.clone(),
                 });
             }
         }
         for group in &choices.groups {
+            let whole = self.key_matches(group);
             let offers: Vec<_> = group
                 .offers
                 .iter()
-                .filter(|offer| self.matches(offer))
+                .filter(|offer| whole || self.matches(offer))
                 .collect();
             if offers.is_empty() {
                 continue;
@@ -140,10 +158,11 @@ impl Picker {
                 tail: group.tail.clone(),
             });
             for offer in offers {
-                lines.push(Line::Row(rows.len()));
+                lines.push(Line::Row(rows.len(), false));
                 rows.push(PickerRow {
                     provider_id: group.provider_id.clone(),
                     offer: offer.clone(),
+                    key: group.key.clone(),
                 });
             }
         }
@@ -190,7 +209,7 @@ impl Picker {
         };
         if let Some(line) = lines
             .iter()
-            .position(|line| matches!(line, Line::Row(at) if *at == row))
+            .position(|line| matches!(line, Line::Row(at, _) if *at == row))
         {
             self.scroll.scroll_to_item(line);
         }
@@ -667,9 +686,13 @@ impl AskView {
                             provider_id,
                             tail,
                         } => list.push(self.picker_head(title, provider_id.as_deref(), tail)),
-                        Line::Row(at) => {
-                            list.push(self.picker_row(*at, &rows[*at], picker.highlighted == Some(*at), cx))
-                        }
+                        Line::Row(at, recent) => list.push(self.picker_row(
+                            *at,
+                            &rows[*at],
+                            *recent,
+                            picker.highlighted == Some(*at),
+                            cx,
+                        )),
                     }
                 }
             }
@@ -905,13 +928,23 @@ impl AskView {
         &self,
         at: usize,
         row: &PickerRow,
+        recent: bool,
         highlighted: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.tokens;
         let colours = theme::colours_of(&self.look);
         let pickable = row.offer.pickable;
-        let name = SharedString::from(format!("{}, {}", row.offer.name, row.offer.label));
+        let name = SharedString::from(if row.key.is_empty() {
+            format!("{}, {}", row.offer.name, row.offer.label)
+        } else {
+            format!("{} \u{b7} {}, {}", row.offer.name, row.key, row.offer.label)
+        });
+        let second = match (recent && !row.key.is_empty(), row.offer.detail.is_empty()) {
+            (true, true) => row.key.clone(),
+            (true, false) => format!("{} \u{b7} {}", row.key, row.offer.detail),
+            (false, _) => row.offer.detail.clone(),
+        };
         let key = SharedString::from(format!("ask-picker-row-{at}"));
         let hovered = self.is_hovered(&key);
         div()
@@ -973,14 +1006,14 @@ impl AskView {
                             .child(row.offer.label.clone()),
                     ),
             )
-            .when(!row.offer.detail.is_empty(), |row_el| {
+            .when(!second.is_empty(), |row_el| {
                 row_el.child(
                     div()
                         .w_full()
                         .truncate()
                         .text_size(px(SMALL_TEXT))
                         .text_color(t.text_muted)
-                        .child(row.offer.detail.clone()),
+                        .child(second),
                 )
             })
             .into_any_element()
