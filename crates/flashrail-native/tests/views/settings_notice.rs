@@ -1,8 +1,8 @@
 //! A notice in Settings is a quiet well: a neutral surface of its own, a Phosphor glyph that says
 //! what kind of notice it is, and words in the theme's inks. No bar runs down its side and nothing
-//! in it is painted in a colour of its own, in the dark theme or the light one: the error a failed
-//! save leaves at the top of the page, the AI page's note, and the band of troubles with its way
-//! to the page that fixes each.
+//! in it is painted in a colour of its own, in the dark theme or the light one: the AI page's
+//! note, the one band above a page that holds a failed save and the troubles with their ways to
+//! the page that fixes each, and the failed save the welcome shows.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use flashrail_core::presenter::Look;
 use flashrail_core::status::Trouble;
 use flashrail_native::ui::launcher::gpui_key_input;
 use flashrail_native::ui::settings::brain::FakeSettingsBrain;
+use flashrail_native::ui::settings::onboarding;
 use flashrail_native::ui::settings::search::PanelId;
 use flashrail_native::ui::settings::{intercept_settings_keys, SettingsView};
 use flashrail_native::ui::theme::{self, Loaded};
@@ -173,19 +174,34 @@ impl Page<'_> {
             "{theme_choice:?}: the save failed and left its error"
         );
         let mut faults = self.faults(
-            "settings-notice-error",
-            "settings-notice-error-glyph",
-            "the failed save's error",
-        );
-        faults.extend(self.faults(
             "settings-notice-info",
             "settings-notice-info-glyph",
             "the AI page's note",
-        ));
+        );
         faults.extend(self.faults(
             "settings-trouble",
             "settings-trouble-glyph",
-            "the band of troubles",
+            "the band above the page, the failed save and the trouble",
+        ));
+        if self.cx.debug_bounds("settings-notice-error").is_some() {
+            faults.push("the failed save stands apart from the band above the page".to_string());
+        }
+
+        self.cx.update(|window, cx| {
+            self.view.update(cx, |view, cx| {
+                view.navigate_deep_link(onboarding::WELCOME, window, cx)
+            })
+        });
+        self.cx.run_until_parked();
+        self.cx
+            .executor()
+            .advance_clock(Duration::from_millis(1500));
+        self.cx.run_until_parked();
+        self.cx.update(|window, cx| window.draw(cx).clear(cx));
+        faults.extend(self.faults(
+            "settings-notice-error",
+            "settings-notice-error-glyph",
+            "the welcome's failed save",
         ));
         assert!(
             faults.is_empty(),

@@ -2435,24 +2435,29 @@ thread_local! {
     static NOTICE_MARKS: RefCell<Icons> = RefCell::new(Icons::default());
 }
 
-/// The quiet well every notice stands on: the disclosure surface, a step off the section or page
-/// around it, with the section's 1 px edge. Its glyph and inks say what kind of notice it is.
+/// The quiet well every notice stands on: a neutral wash with no edge, a step below whatever
+/// surface it sits on, so it reads as neither a field nor a row. Its glyph and inks say what kind
+/// of notice it is.
 fn notice_well(tokens: &SettingsTokens) -> Div {
     div()
         .w_full()
         .rounded(px(CONTROL_RADIUS + 2.0))
-        .bg(tokens.disclosure_bg)
-        .border_1()
-        .border_color(tokens.section_border)
+        .bg(tokens.notice_bg)
 }
 
-/// A notice's Phosphor `mark` in the secondary ink, centred on a first line `line` px tall.
-fn notice_glyph(mark: &str, line: f32, tokens: &SettingsTokens, probe: &'static str) -> Div {
+/// A notice's Phosphor `mark` in `ink`, centred on a first line `line` px tall.
+fn notice_glyph(
+    mark: &str,
+    ink: Hsla,
+    line: f32,
+    tokens: &SettingsTokens,
+    probe: &'static str,
+) -> Div {
     let glyph = NOTICE_MARKS.with(|icons| {
         render_phosphor_mark(
             mark,
             NOTICE_GLYPH,
-            tokens.text_secondary,
+            ink,
             tokens.light,
             &mut icons.borrow_mut(),
         )
@@ -2466,23 +2471,24 @@ fn notice_glyph(mark: &str, line: f32, tokens: &SettingsTokens, probe: &'static 
 }
 
 /// `TroubleBanner` primitive: the active `status::Trouble` items in one quiet well, each with
-/// the warning glyph and a `"Go to <Panel>"` button to the page that fixes it.
+/// the warning glyph, its words, and its action on one right edge.
+///
+/// A save that failed is the band's first row, with `failed_save`'s own action (Settings'
+/// `Dismiss`); each trouble follows with a `"Go to <Panel>"` button to the page that fixes it.
 pub fn trouble_banner(
+    failed_save: Option<(SharedString, AnyElement)>,
     troubles: &[Trouble],
     active: PanelId,
     tokens: &SettingsTokens,
     on_jump: impl Fn(PanelId, &mut Window, &mut App) + Clone + 'static,
 ) -> Option<Div> {
-    const LINE: f32 = 18.0;
-    if troubles.is_empty() {
+    if failed_save.is_none() && troubles.is_empty() {
         return None;
     }
-    let mut band = notice_well(tokens)
-        .debug_selector(|| "settings-trouble".to_string())
-        .mb(px(16.0))
-        .flex()
-        .flex_col();
-
+    let mut rows: Vec<(SharedString, Option<AnyElement>)> = failed_save
+        .map(|(words, dismiss)| (words, Some(dismiss)))
+        .into_iter()
+        .collect();
     for (idx, trouble) in troubles.iter().enumerate() {
         let target = trouble
             .section
@@ -2490,85 +2496,107 @@ pub fn trouble_banner(
             .and_then(PanelId::from_id)
             .filter(|panel| *panel != active);
         let jump = on_jump.clone();
-        band = band.child(
+        let action = target.map(|panel| {
             div()
-                .w_full()
-                .px(px(12.0))
-                .py(px(10.0))
+                .id(("settings-trouble-jump", idx))
+                .flex_none()
+                .h(px(CONTROL_HEIGHT_COMPACT))
+                .px(px(9.0))
+                .rounded(px(CONTROL_RADIUS))
+                .bg(tokens.control_bg)
+                .border_1()
+                .border_color(tokens.control_border)
+                .shadow(vec![top_bevel_shadow(tokens.top_bevel)])
+                .cursor_pointer()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .when(idx > 0, |this| {
-                    this.border_t_1().border_color(tokens.row_hairline)
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.text_primary)
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    guard("settings trouble deep link", || jump(panel, window, cx))
                 })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_start()
-                        .gap(px(8.0))
-                        .child(notice_glyph(
-                            "warning",
-                            LINE,
-                            tokens,
-                            "settings-trouble-glyph",
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.5))
-                                .line_height(px(LINE))
-                                .text_color(tokens.text_primary)
-                                .child(trouble.message.clone()),
-                        ),
-                )
-                .when_some(target, |this, panel| {
-                    this.child(
-                        div()
-                            .id(("settings-trouble-jump", idx))
-                            .flex_none()
-                            .h(px(CONTROL_HEIGHT_COMPACT))
-                            .px(px(9.0))
-                            .rounded(px(CONTROL_RADIUS))
-                            .bg(tokens.control_bg)
-                            .border_1()
-                            .border_color(tokens.control_border)
-                            .shadow(vec![top_bevel_shadow(tokens.top_bevel)])
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(tokens.text_primary)
-                            .on_click(move |_: &ClickEvent, window, cx| {
-                                guard("settings trouble deep link", || jump(panel, window, cx))
-                            })
-                            .child(format!("Go to {}", panel.label())),
-                    )
-                }),
-        );
+                .child(format!("Go to {}", panel.label()))
+                .into_any_element()
+        });
+        rows.push((SharedString::from(trouble.message.clone()), action));
+    }
+
+    let mut band = notice_well(tokens)
+        .debug_selector(|| "settings-trouble".to_string())
+        .mb(px(16.0))
+        .flex()
+        .flex_col();
+    for (at, (words, action)) in rows.into_iter().enumerate() {
+        band = band.child(band_row(at, words, action, tokens));
     }
     Some(band)
 }
 
+/// One row of the band above a page: the warning glyph and `words` in the primary ink, `action`
+/// at the right, a hairline above every row but the first.
+fn band_row(
+    at: usize,
+    words: SharedString,
+    action: Option<AnyElement>,
+    tokens: &SettingsTokens,
+) -> Div {
+    const LINE: f32 = 18.0;
+    div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(10.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .when(at > 0, |row| {
+            row.border_t_1().border_color(tokens.row_hairline)
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_start()
+                .gap(px(8.0))
+                .child(notice_glyph(
+                    "warning",
+                    tokens.text_primary,
+                    LINE,
+                    tokens,
+                    "settings-trouble-glyph",
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .line_height(px(LINE))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens.text_primary)
+                        .child(words),
+                ),
+        )
+        .children(action)
+}
+
 /// A notice inside a panel, in one quiet well: a fault to put right (`is_error`) carries the
-/// warning glyph and its words in the primary ink; a note to read carries the info glyph and its
-/// words a step quieter.
+/// warning glyph and its words in the primary ink at the medium weight; a note to read carries
+/// the info glyph and its words a step quieter.
 pub fn notice_banner(
     message: impl Into<SharedString>,
     is_error: bool,
     tokens: &SettingsTokens,
 ) -> Div {
     const LINE: f32 = 16.0;
-    let (probe, glyph_probe, mark, ink) = if is_error {
+    let (probe, glyph_probe, mark, ink, weight) = if is_error {
         (
             "settings-notice-error",
             "settings-notice-error-glyph",
             "warning",
             tokens.text_primary,
+            FontWeight::MEDIUM,
         )
     } else {
         (
@@ -2576,6 +2604,7 @@ pub fn notice_banner(
             "settings-notice-info-glyph",
             "info",
             tokens.text_secondary,
+            FontWeight::NORMAL,
         )
     };
     notice_well(tokens)
@@ -2585,16 +2614,31 @@ pub fn notice_banner(
         .flex()
         .items_start()
         .gap(px(8.0))
-        .child(notice_glyph(mark, LINE, tokens, glyph_probe))
+        .child(notice_glyph(mark, ink, LINE, tokens, glyph_probe))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_size(px(12.0))
                 .line_height(px(LINE))
+                .font_weight(weight)
                 .text_color(ink)
                 .child(message.into()),
         )
+}
+
+/// A notice as a row of its own in a section's tray, padded as the tray's rows are, so it never
+/// meets the hairline above or below it.
+pub fn notice_row(
+    message: impl Into<SharedString>,
+    is_error: bool,
+    tokens: &SettingsTokens,
+) -> Div {
+    div()
+        .w_full()
+        .px(px(ROW_PAD_X))
+        .py(px(10.0))
+        .child(notice_banner(message, is_error, tokens))
 }
 
 /// `EmptyState` primitive: composed headline, hint, and optional action button.

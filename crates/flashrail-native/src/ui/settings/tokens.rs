@@ -56,6 +56,8 @@ pub struct SettingsTokens {
     pub row_hairline: Hsla,
     pub row_highlight: Hsla,
     pub disclosure_bg: Hsla,
+    /// A notice's ground: a neutral wash that sinks it below whatever surface it sits on.
+    pub notice_bg: Hsla,
 
     // Interactive control fills
     pub control_bg: Hsla,
@@ -220,6 +222,7 @@ impl SettingsTokens {
             row_hairline: hsla(0., 0., 1., 0.055),
             row_highlight: hex_alpha(0xF2F2F4, 0.11),
             disclosure_bg: hex(0x1B1B1D),
+            notice_bg: hsla(0., 0., 0., 0.18),
 
             control_bg: hex(0x272729),
             control_hover: hex(0x303032),
@@ -314,6 +317,7 @@ impl SettingsTokens {
             row_hairline: hsla(0., 0., 0., 0.07),
             row_highlight: hex_alpha(p.accent_bright, 0.14),
             disclosure_bg: hex(0xF6F7F9),
+            notice_bg: hsla(0., 0., 0., 0.04),
 
             control_bg: hex(0xF6F7F9),
             control_hover: hex(0xECEDF1),
@@ -407,6 +411,7 @@ impl SettingsTokens {
             row_hairline: hsla(0., 0., 1., 0.07),
             row_highlight: theme::accent(p, 0.18),
             disclosure_bg: theme::mix(hsla(0., 0., 0., 1.), 0.14, section_bg),
+            notice_bg: hsla(0., 0., 0., 0.18),
 
             control_bg,
             control_hover,
@@ -591,6 +596,24 @@ mod tests {
                     contrast(t.success_text, t.success_fill) >= 4.5,
                     "{theme_choice:?} success_text on success_fill < 4.5:1"
                 );
+                for (ground_name, ground) in [("section", t.section_bg), ("canvas", t.canvas_bg)] {
+                    let flat = if ground.a < 1.0 {
+                        theme::over(ground, hex(0x09090B))
+                    } else {
+                        ground
+                    };
+                    let well = theme::over(t.notice_bg, flat);
+                    for (ink_name, ink) in
+                        [("primary", t.text_primary), ("secondary", t.text_secondary)]
+                    {
+                        let ratio = contrast(ink, well);
+                        assert!(
+                            ratio >= 4.5,
+                            "{theme_choice:?} (frosted={frosted}) {ink_name} on a notice on \
+                             {ground_name} has contrast {ratio:.2}:1 (< 4.5:1)"
+                        );
+                    }
+                }
             }
         }
     }

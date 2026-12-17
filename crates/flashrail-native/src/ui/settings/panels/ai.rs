@@ -14,8 +14,8 @@ use gpui_kit::{
 
 use crate::ui::guard::{guard, polled};
 use crate::ui::settings::controls::{
-    notice_banner, section, select_trigger, text_field, toggle, SelectOption, CONTROL_RADIUS,
-    ROW_PAD_X,
+    notice_banner, notice_row, section, select_trigger, text_field, toggle, SelectOption,
+    CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -541,14 +541,7 @@ pub fn render(
         );
     }
     if let Some(err) = view.panels.ai_error.clone() {
-        provider_rows.push(
-            div()
-                .w_full()
-                .px(px(ROW_PAD_X))
-                .pb(px(10.0))
-                .child(notice_banner(err, true, &t))
-                .into_any_element(),
-        );
+        provider_rows.push(notice_row(err, true, &t).into_any_element());
     }
     provider_rows.push(model_row.into_any_element());
     provider_rows.push(address_row.into_any_element());

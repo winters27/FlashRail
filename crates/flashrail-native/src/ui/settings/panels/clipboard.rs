@@ -6,7 +6,7 @@ use gpui_kit::{div, prelude::*, px, AnyElement, Context, Div};
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
-    confirm_button, editable_list, notice_banner, section, segmented, slider, text_field, toggle,
+    confirm_button, editable_list, notice_row, section, segmented, slider, text_field, toggle,
     SegmentedOption, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
@@ -390,13 +390,7 @@ pub fn render(
         clear_row.into_any_element(),
     ];
     if let Some(note) = view.panels.clipboard_note.clone() {
-        storage_rows.push(
-            div()
-                .px(px(ROW_PAD_X))
-                .py(px(10.0))
-                .child(notice_banner(note, false, &t))
-                .into_any_element(),
-        );
+        storage_rows.push(notice_row(note, false, &t).into_any_element());
     }
 
     let storage_section = section(

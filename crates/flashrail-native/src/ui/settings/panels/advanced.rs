@@ -14,8 +14,8 @@ use gpui_kit::{
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
-    confirm_button, editable_list, key_recorder, notice_banner, section, select_trigger,
-    text_field, toggle, SelectOption, CONTROL_RADIUS, ROW_PAD_X,
+    confirm_button, editable_list, key_recorder, notice_row, section, select_trigger, text_field,
+    toggle, SelectOption, CONTROL_RADIUS, ROW_PAD_X,
 };
 use crate::ui::settings::panels;
 use crate::ui::settings::search::RowAnchor;
@@ -908,24 +908,10 @@ pub fn render(
         export_row.into_any_element(),
     ];
     if let Some(err) = view.panels.adv_error.clone() {
-        data_rows.push(
-            div()
-                .w_full()
-                .px(px(ROW_PAD_X))
-                .pb(px(10.0))
-                .child(notice_banner(err, true, &t))
-                .into_any_element(),
-        );
+        data_rows.push(notice_row(err, true, &t).into_any_element());
     }
     if let Some(note) = view.panels.adv_note.clone() {
-        data_rows.push(
-            div()
-                .w_full()
-                .px(px(ROW_PAD_X))
-                .pb(px(10.0))
-                .child(notice_banner(note, false, &t))
-                .into_any_element(),
-        );
+        data_rows.push(notice_row(note, false, &t).into_any_element());
     }
 
     let data_section = section(

@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use crate::ui::guard::polled;
 use crate::ui::settings::controls::{
-    confirm_button, notice_banner, section, text_field, toggle, ROW_PAD_X,
+    confirm_button, notice_banner, notice_row, section, text_field, toggle, ROW_PAD_X,
 };
 use crate::ui::settings::search::RowAnchor;
 use crate::ui::settings::tokens::CONTROL_RADIUS;
@@ -508,13 +508,7 @@ pub fn render(
 
     let mut transfer_rows: Vec<AnyElement> = vec![transfer_row.into_any_element()];
     if let Some(note) = view.panels.snippet_note.clone() {
-        transfer_rows.push(
-            div()
-                .px(px(ROW_PAD_X))
-                .py(px(10.0))
-                .child(notice_banner(note, false, &t))
-                .into_any_element(),
-        );
+        transfer_rows.push(notice_row(note, false, &t).into_any_element());
     }
 
     let transfer_section = section(

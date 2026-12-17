@@ -47,7 +47,7 @@ use crate::ui::material::{bevel, fringe as split_fringe, spill, Glow, Material, 
 use crate::ui::settings::brain::SettingsBrain;
 use crate::ui::settings::controls::{
     anchor_wrapper, capture_windows_chord, chord_parts, confirm_button, empty_state,
-    focus_ring_shadows, notice_banner, register_kbd_control, row, select_popover, sidebar_glyph,
+    focus_ring_shadows, register_kbd_control, row, select_popover, sidebar_glyph,
     tag_last_kbd_anchor, top_bevel_shadow, trouble_banner, validate_recorded_chord, KbdControls,
     OpenSelect, RecorderOutcome, RowOffsets, ScopedKbdRegistry, SelectOption, TriggerBounds,
 };
@@ -4585,13 +4585,31 @@ impl Render for SettingsView {
             let sidebar = (!narrow).then(|| self.render_sidebar_contents(sidebar_width, false, cx));
             let header = self.render_panel_header(cx);
 
+            let failed_save = self.save_error.clone().map(|err| {
+                let dismiss_entity = cx.entity().downgrade();
+                let dismiss =
+                    self.panel_button("settings-save-error-dismiss", "Dismiss", move |_, cx| {
+                        if let Some(view) = dismiss_entity.upgrade() {
+                            view.update(cx, |view, cx| {
+                                view.save_error = None;
+                                cx.notify();
+                            });
+                        }
+                    });
+                (err, dismiss.into_any_element())
+            });
             let jump_entity = cx.entity().downgrade();
-            let troubles =
-                trouble_banner(&self.troubles, self.active, &t, move |panel, window, cx| {
+            let troubles = trouble_banner(
+                failed_save,
+                &self.troubles,
+                self.active,
+                &t,
+                move |panel, window, cx| {
                     if let Some(view) = jump_entity.upgrade() {
                         view.update(cx, |view, cx| view.select_panel(panel, None, window, cx));
                     }
-                });
+                },
+            );
 
             if self.panels.custom_url_needs_sync {
                 self.panels.custom_url_needs_sync = false;
@@ -4609,29 +4627,6 @@ impl Render for SettingsView {
             }
 
             let compact = width < BREAKPOINT_MEDIUM;
-            let save_banner = self.save_error.clone().map(|err| {
-                let dismiss_entity = cx.entity().downgrade();
-                div()
-                    .w_full()
-                    .mb(px(12.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(div().flex_1().min_w_0().child(notice_banner(err, true, &t)))
-                    .child(self.panel_button(
-                        "settings-save-error-dismiss",
-                        "Dismiss",
-                        move |_, cx| {
-                            if let Some(view) = dismiss_entity.upgrade() {
-                                view.update(cx, |view, cx| {
-                                    view.save_error = None;
-                                    cx.notify();
-                                });
-                            }
-                        },
-                    ))
-            });
             let focused_panel_idx = match self.kbd_focus {
                 FocusZone::Panel(i) => Some(i),
                 _ => None,
@@ -4742,7 +4737,6 @@ impl Render for SettingsView {
                                 .flex()
                                 .flex_col()
                                 .child(header)
-                                .children(save_banner)
                                 .children(troubles)
                                 .child(body),
                         ),
